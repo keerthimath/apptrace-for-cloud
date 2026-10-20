@@ -1,6 +1,6 @@
 # Architecture
 
-The auditor is a set of collectors that write an **audit folder**, generators that turn an audit folder into
+AppTrace is a set of collectors that write an **audit folder**, generators that turn an audit folder into
 static HTML pages, and a small web server for settings, sign-in and serving those pages. Every page is
 self-contained (its data is embedded as JSON), so a generated dashboard also opens straight from disk.
 

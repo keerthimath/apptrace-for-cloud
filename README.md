@@ -1,12 +1,15 @@
-# AppTrace for Azure
+<p><img src="docs/images/logo.svg" alt="" width="56" height="56"></p>
 
-[![CI](https://github.com/keerthimath/apptrace-for-azure/actions/workflows/ci.yml/badge.svg)](https://github.com/keerthimath/apptrace-for-azure/actions/workflows/ci.yml)
+# AppTrace for Cloud
+
+[![CI](https://github.com/keerthimath/apptrace-for-cloud/actions/workflows/ci.yml/badge.svg)](https://github.com/keerthimath/apptrace-for-cloud/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 ![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-blue)
 
-**Audit an Azure subscription and work out which resources an application really uses, and why.**
+**Audit a cloud subscription and work out which resources an application really uses, and why.**
+Today it audits **Microsoft Azure** subscriptions.
 
-The auditor reads a subscription with your own `az login`, checks every resource's settings, adds Defender for
+AppTrace reads a subscription with your own `az login`, checks every resource's settings, adds Defender for
 Cloud and Azure Policy findings, and then reconstructs an application from evidence: its tags, the app settings
 and identities of its web apps, network links, deployments, code repositories and Confluence pages. The result is
 a set of static dashboards and an app map, served by a small local web server with sign-in.
@@ -60,8 +63,8 @@ Missing access never stops an audit: the dashboards show it as an "access gaps" 
 ## Quick start
 
 ```bash
-git clone https://github.com/keerthimath/apptrace-for-azure.git
-cd apptrace-for-azure
+git clone https://github.com/keerthimath/apptrace-for-cloud.git
+cd apptrace-for-cloud
 python3 -m venv .venv && source .venv/bin/activate
 python -m pip install -r requirements.txt
 
@@ -108,7 +111,7 @@ underscores are ignored) and **inherited** from the resource group, from a paren
 workspace. "Project" and "application" each cover several tag keys (`project, x_project, workload, product, team,
 system, systems` and `application, app, x_application, service, services` by default).
 
-On top of the tagged resources, the auditor follows evidence from them:
+On top of the tagged resources, AppTrace follows evidence from them:
 
 | Evidence | Comes from |
 |---|---|
@@ -186,7 +189,7 @@ screenshots**.
 
 ## Security
 
-Read [SECURITY.md](SECURITY.md) for what the auditor reads and stores, and how to report a vulnerability
+Read [SECURITY.md](SECURITY.md) for what AppTrace reads and stores, and how to report a vulnerability
 privately.
 
 ## License

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Flask web server for the AppTrace for Azure dashboards.
+Flask web server for the AppTrace for Cloud dashboards.
 
   /                               Home: links to both dashboards and the settings form
   /dashboards/dashboard.html      All resources (from the newest audit)
@@ -42,7 +42,7 @@ import app_tags
 import repo_scan
 from dashboard_ui import (AUDIT_DIR_PATTERN, CONFIG_FILE, DEFAULT_CONFIG, ROOT, app_configured, app_selection, audit_meta,
                           audit_time, find_latest_audit, load_config, names, page, record_settings, settings_for_audit,
-                          CSS, FONTS, LOGO_SVG, THEME_HEAD_JS)
+                          BRAND, CSS, FAVICON, FONTS, LOGO_SVG, THEME_HEAD_JS)
 from resource_details import load_resources
 
 app = Flask(__name__)
@@ -221,7 +221,7 @@ def logout():
 def login_page(nxt, error):
     esc = lambda t: html.escape(str(t), quote=True)
     return f'''<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in · AppTrace for Azure</title><script>{THEME_HEAD_JS}</script>{FONTS}<style>{CSS}
+<title>Sign in · AppTrace for Cloud</title>{FAVICON}<script>{THEME_HEAD_JS}</script>{FONTS}<style>{CSS}
 .login {{ min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; }}
 .login form {{ width: min(380px, 100%); display: grid; gap: 14px; padding: 26px 24px; }}
 .login .brand {{ font-size: 16px; }} .login h1 {{ margin: 4px 0 0; font-size: 20px; }}
@@ -230,7 +230,7 @@ def login_page(nxt, error):
 .login label.keep {{ display: flex; gap: 8px; align-items: center; font-size: 13.5px; color: var(--muted); }}
 .login .btn {{ justify-content: center; }}
 </style></head><body><main class="login"><form class="panelbox" method="post" action="/login">
-  <span class="brand">{LOGO_SVG}<b>AppTrace for Azure</b></span>
+  <span class="brand">{LOGO_SVG}{BRAND}</span>
   <h1>Sign in</h1><p>Use the owner password, or the viewer password you were given for a subscription.</p>
   {f'<div class="notice bad">{esc(error)}</div>' if error else ''}
   <input type="password" name="password" aria-label="Password" placeholder="Password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" autofocus required>
@@ -1127,7 +1127,7 @@ def readme():
 
 
 README_HTML = '''<main class="wrap readme">
-  <div class="pagehead"><div><div class="eyebrow">Read me</div><h1>AppTrace for Azure</h1>
+  <div class="pagehead"><div><div class="eyebrow">Read me</div><h1>AppTrace for Cloud</h1>
   <div class="meta">What this is, how to use it, and the access it needs.</div></div></div>
   <section class="panelbox"><h2>What it does</h2>
     <p>It inventories an Azure subscription<span data-owner> with your <code>az login</code> account</span>, checks each resource's settings, adds

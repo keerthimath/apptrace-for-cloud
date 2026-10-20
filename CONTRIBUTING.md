@@ -6,8 +6,8 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome. By tak
 ## Set up
 
 ```bash
-git clone https://github.com/keerthimath/apptrace-for-azure.git
-cd apptrace-for-azure
+git clone https://github.com/keerthimath/apptrace-for-cloud.git
+cd apptrace-for-cloud
 python3 -m venv .venv && source .venv/bin/activate      # Python 3.12 or newer
 python -m pip install -r requirements-dev.txt
 python -m pytest

@@ -17,8 +17,8 @@ import urllib.request
 
 import keychain
 
-KEYCHAIN_SERVICE = 'apptrace-for-azure-confluence'
-LEGACY_SERVICE = 'azure-resource-auditor-confluence'  # the project's earlier name; still read
+KEYCHAIN_SERVICE = 'apptrace-for-cloud-confluence'
+LEGACY_SERVICES = ('apptrace-for-azure-confluence', 'azure-resource-auditor-confluence')  # earlier names; still read
 URL_RE = re.compile(r'^https?://[A-Za-z0-9.-]+(:\d+)?(/[A-Za-z0-9._~/-]*)?$')
 SPACE_RE = re.compile(r'^[A-Za-z0-9_~-]{1,255}$')
 
@@ -79,13 +79,14 @@ def _host(url):
 
 def get_token(url):
     """The token for this wiki from the credential store, else CONFLUENCE_TOKEN, else None."""
-    return (keychain.get(KEYCHAIN_SERVICE, _host(url)) or keychain.get(LEGACY_SERVICE, _host(url))
+    return (keychain.get(KEYCHAIN_SERVICE, _host(url))
+            or next((t for t in (keychain.get(s, _host(url)) for s in LEGACY_SERVICES) if t), None)
             or os.environ.get('CONFLUENCE_TOKEN') or None)
 
 
 def save_token(url, token):
     """Store (or replace) the token in the login Keychain."""
-    keychain.put(KEYCHAIN_SERVICE, _host(url), token, f'AppTrace for Azure: Confluence {_host(url)}')
+    keychain.put(KEYCHAIN_SERVICE, _host(url), token, f'AppTrace for Cloud: Confluence {_host(url)}')
 
 
 def has_token(url):
