@@ -125,17 +125,18 @@ def repo_label(entry):
 
 AZURE_DEVOPS_HOSTS = re.compile(r'^https://([^/@]+@)?(dev\.azure\.com|[a-z0-9-]+\.visualstudio\.com)/', re.I)
 AZURE_DEVOPS_RESOURCE = '499b84ac-1321-427f-aa17-267ca6975798'  # Azure DevOps' fixed app ID, for Entra ID tokens
-LEGACY_SERVICE = 'azure-resource-auditor-azure-devops'  # the project's earlier name; still read
-KEYCHAIN_SERVICE = 'apptrace-for-azure-azure-devops'  # one Keychain entry: a personal access token for Azure DevOps
+LEGACY_SERVICES = ('apptrace-for-azure-azure-devops', 'azure-resource-auditor-azure-devops')  # earlier names; still read
+KEYCHAIN_SERVICE = 'apptrace-for-cloud-azure-devops'  # one Keychain entry: a personal access token for Azure DevOps
 _ado_auth = {}
 
 
 def saved_token():
-    return keychain.get(KEYCHAIN_SERVICE, 'dev.azure.com') or keychain.get(LEGACY_SERVICE, 'dev.azure.com')
+    return keychain.get(KEYCHAIN_SERVICE, 'dev.azure.com') or next(
+        (t for t in (keychain.get(s, 'dev.azure.com') for s in LEGACY_SERVICES) if t), None)
 
 
 def save_token(token):
-    keychain.put(KEYCHAIN_SERVICE, 'dev.azure.com', token, 'AppTrace for Azure: Azure DevOps')
+    keychain.put(KEYCHAIN_SERVICE, 'dev.azure.com', token, 'AppTrace for Cloud: Azure DevOps')
 
 
 def git_env(url, pat=None):

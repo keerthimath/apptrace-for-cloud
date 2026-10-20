@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Please **don't open a public issue**. Report it privately through
-[GitHub's private vulnerability reporting](https://github.com/keerthimath/apptrace-for-azure/security/advisories/new),
+[GitHub's private vulnerability reporting](https://github.com/keerthimath/apptrace-for-cloud/security/advisories/new),
 with what you found, how to reproduce it and what an attacker could do with it.
 
 You can expect an acknowledgement within a week. Fixes go into the latest release; there are no separately
@@ -14,7 +14,7 @@ placeholders.
 
 ## Security model
 
-The auditor runs on your own machine with **your** Azure sign-in (`az login`). Treat the machine, the `data/`
+AppTrace runs on your own machine with **your** Azure sign-in (`az login`). Treat the machine, the `data/`
 folder and `config/server.json` as sensitive: they describe your cloud environment.
 
 ### What it reads

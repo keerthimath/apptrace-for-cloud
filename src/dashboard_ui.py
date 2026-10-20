@@ -9,6 +9,7 @@ expandable resource rows.
 """
 
 import html
+import urllib.parse
 import json
 import re
 from datetime import datetime
@@ -184,7 +185,7 @@ input:focus-visible, button:focus-visible, select:focus-visible, a:focus-visible
 .theme-pop button[aria-checked="true"]::after { content: '\2713'; color: var(--accent); }
 .brand { font-weight: 600; font-size: 14px; color: var(--ink); text-decoration: none; white-space: nowrap; }
 .brand { display: inline-flex; align-items: center; gap: 9px; } .brand b { font-weight: 600; } .brand .logo { flex: none; }
-.brand span { color: var(--muted); font-weight: 400; }
+.brand span, .brand small { color: var(--muted); font-weight: 400; } .brand small { font-size: inherit; margin-left: -4px; }
 .navlinks { display: flex; gap: 4px; flex: 1; min-width: 0; overflow-x: auto; }
 .navlinks a { color: var(--muted); text-decoration: none; padding: 6px 10px; border-radius: 6px; font-weight: 500; font-size: 13.5px; white-space: nowrap; }
 .navlinks a:hover { color: var(--ink); background: var(--surface-2); }
@@ -192,7 +193,7 @@ input:focus-visible, button:focus-visible, select:focus-visible, a:focus-visible
 .icon-btn { border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); border-radius: 6px;
   padding: 5px 10px; font: 500 12.5px var(--sans); cursor: pointer; white-space: nowrap; }
 .icon-btn:hover { border-color: var(--accent); color: var(--accent); }
-@media (max-width: 560px) { .brand span, .brand b { display: none; } .topnav .in { gap: 10px; padding: 0 16px; } }
+@media (max-width: 560px) { .brand span, .brand b, .brand small { display: none; } .topnav .in { gap: 10px; padding: 0 16px; } }
 
 /* Page */
 .wrap { max-width: none; margin: 0; padding: 28px 32px 64px; display: grid; gap: 20px; }
@@ -1055,11 +1056,18 @@ renderSummary(); renderInsights(); renderChips(); render();
 
 
 # A list being inspected: rows of resources under a magnifying glass.
-LOGO_SVG = ('<svg class="logo" viewBox="0 0 28 28" width="26" height="26" aria-hidden="true">'
-            '<rect width="28" height="28" rx="7" fill="var(--accent)"/>'
-            '<path d="M7 8.5h11M7 12.5h8M7 16.5h4.5" stroke="var(--on-accent)" stroke-width="2" stroke-linecap="round"/>'
-            '<circle cx="17.5" cy="17" r="4.2" fill="none" stroke="var(--on-accent)" stroke-width="2"/>'
-            '<path d="M20.6 20.1l3 3" stroke="var(--on-accent)" stroke-width="2.2" stroke-linecap="round"/></svg>')
+# A cairn: stacked stones marking a trail. The stack is the app's resources; the small top stone is the app.
+LOGO_SVG = ('<svg class="logo" viewBox="0 0 64 64" width="26" height="26" aria-hidden="true">'
+            '<rect width="64" height="64" rx="15" fill="var(--accent)"/>'
+            '<rect x="13" y="42" width="38" height="9" rx="4.5" fill="var(--on-accent)"/>'
+            '<rect x="18" y="31" width="28" height="9" rx="4.5" fill="var(--on-accent)" opacity=".8"/>'
+            '<rect x="23" y="20" width="18" height="9" rx="4.5" fill="var(--on-accent)" opacity=".6"/>'
+            '<circle cx="32" cy="13" r="3" fill="var(--on-accent)"/></svg>')
+FAVICON = ('<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,' + urllib.parse.quote(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#0a6a8c"/>'
+    '<rect x="13" y="42" width="38" height="9" rx="4.5" fill="#fff"/><rect x="18" y="31" width="28" height="9" rx="4.5" fill="#fff" opacity=".8"/>'
+    '<rect x="23" y="20" width="18" height="9" rx="4.5" fill="#fff" opacity=".6"/><circle cx="32" cy="13" r="3" fill="#fff"/></svg>') + '">')
+BRAND = '<b>AppTrace</b> <small>for Cloud</small>'
 
 
 def nav_html(active, config, served=False):
@@ -1082,7 +1090,7 @@ def nav_html(active, config, served=False):
         parts.append(f'<a href="{href}"{attrs}>{label}</a>')
     # Two rows: which subscription (the server adds a picker next to the name), then the pages for it.
     return f'''<nav class="topnav" aria-label="Dashboards"><div class="in">
-  <a class="brand" href="{base}dashboard.html">{LOGO_SVG}<b>AppTrace for Azure</b> <span>· {html.escape(names(config)['subscription'])}</span></a>
+  <a class="brand" href="{base}dashboard.html">{LOGO_SVG}{BRAND} <span>· {html.escape(names(config)['subscription'])}</span></a>
   <div class="theme-menu"><button class="theme-btn" id="themeBtn" type="button" aria-label="Theme" aria-haspopup="menu" aria-expanded="false"></button>
     <div class="menu-pop theme-pop" id="themePop" role="menu" hidden>
       <button type="button" role="menuitemradio" data-theme-choice="light">Light</button>
@@ -1124,6 +1132,7 @@ def page(title, body, active, config, served=False, scripts=''):
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)}</title>
+{FAVICON}
 <script>{THEME_HEAD_JS}</script>
 {FONTS}
 <style>{CSS}</style>
