@@ -1,0 +1,2 @@
+# Optional: store access tokens on Linux / Windows (macOS uses the Keychain without it)
+keyring>=24
