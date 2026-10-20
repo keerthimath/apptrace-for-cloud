@@ -1,0 +1,194 @@
+# AppTrace for Azure
+
+[![CI](https://github.com/keerthimath/apptrace-for-azure/actions/workflows/ci.yml/badge.svg)](https://github.com/keerthimath/apptrace-for-azure/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-blue)
+
+**Audit an Azure subscription and work out which resources an application really uses, and why.**
+
+The auditor reads a subscription with your own `az login`, checks every resource's settings, adds Defender for
+Cloud and Azure Policy findings, and then reconstructs an application from evidence: its tags, the app settings
+and identities of its web apps, network links, deployments, code repositories and Confluence pages. The result is
+a set of static dashboards and an app map, served by a small local web server with sign-in.
+
+Everything runs on your machine. Nothing is sent anywhere except the read-only calls to Azure (and, if you
+configure them, Azure DevOps, git and Confluence). Secret values are never written to disk.
+
+> Not affiliated with or endorsed by Microsoft. "Azure" is a trademark of Microsoft Corporation.
+
+| All resources | Application | App map |
+|---|---|---|
+| [![All resources dashboard](docs/images/all-resources.png)](docs/images/all-resources.png) | [![Application dashboard](docs/images/app-dashboard.png)](docs/images/app-dashboard.png) | [![App map](docs/images/app-map.png)](docs/images/app-map.png) |
+
+<sub>Screenshots use the fictional test data in `tests/fixtures/contoso.py`.</sub>
+
+## What you get
+
+- **All resources**: every resource with its settings, tags, role assignments and findings: built-in checks
+  tagged with [Microsoft cloud security benchmark](https://learn.microsoft.com/security/benchmark/azure/) controls,
+  Defender for Cloud recommendations and Azure Policy non-compliance. Filter, group, and export the expanded groups
+  to CSV or PDF.
+- **Application**: only the app's resources, each with **why it's in the app** (tag, setting, identity, network,
+  deployment, code, docs or name), what changed since the last audit, what the app depends on **outside the
+  subscription**, and links between environments (a QA app calling a production API) flagged as findings.
+- **App map**: the app as a diagram, one environment at a time, with cross-environment links drawn in red.
+- **Databricks**: serving endpoints, clusters, jobs, warehouses, pipelines and apps inside each workspace, with
+  checks for always-on compute, oversized jobs and production catalogs reachable from non-production workspaces.
+  Without workspace access, endpoints and jobs are still found from Azure billing tags.
+- **Code and docs**: scans Azure DevOps / GitHub repositories (optionally only some folders) and Confluence Data
+  Center pages for references to resources, with a "what it added" summary so you can see whether they helped.
+- **Web server**: sign-in with an owner password and per-subscription viewer passwords, a settings form that runs
+  audits in the background, and a picker to switch between audited subscriptions.
+
+## Requirements
+
+- macOS or Linux (Windows through WSL), with `bash`, `git` and [`jq`](https://jqlang.github.io/jq/)
+- Python **3.12** or newer
+- [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), signed in with `az login`
+- **Reader** on the subscription. More access unlocks more:
+
+| Access | Unlocks |
+|---|---|
+| Reader | Resources, Resource Graph, role assignments, Defender for Cloud, Azure Policy |
+| `Microsoft.Web/sites/config/list/action` (e.g. Website Contributor) | What web and function apps connect to, from their app settings |
+| Cost Management Reader | Databricks serving endpoints and jobs from billing tags, when workspaces can't be read |
+| A user in each Databricks workspace | Workspace contents (endpoints, jobs, clusters, catalogs…) |
+| Read access to the app's repositories / Confluence spaces | Code and documentation evidence |
+
+Missing access never stops an audit: the dashboards show it as an "access gaps" note.
+
+## Quick start
+
+```bash
+git clone https://github.com/keerthimath/apptrace-for-azure.git
+cd apptrace-for-azure
+python3 -m venv .venv && source .venv/bin/activate
+python -m pip install -r requirements.txt
+
+az login
+python src/admin.py set-password          # the owner password for the web pages
+./start-dashboard.sh                      # http://localhost:8000
+```
+
+Sign in, pick a subscription under **Settings**, choose the app (optional) and **Save and run audit**. The audit
+runs in the background (a few minutes for a typical subscription) and the dashboards update when it finishes.
+
+From the command line instead:
+
+```bash
+cp config/config.example.json config/config.json   # set subscription.name and, optionally, the application
+bash scripts/audit-resources.sh                     # writes data/audit-YYYYMMDD_HHMMSS/ and its dashboards
+```
+
+The generated pages are self-contained HTML in the audit folder, so they also open straight from disk.
+
+### Running the server on a network
+
+The server listens on **localhost only** by default.
+
+```bash
+./start-dashboard.sh 8000 --lan                               # reachable from other devices, plain HTTP
+./start-dashboard.sh 8443 --lan --cert cert.pem --key key.pem # HTTPS with your certificate (e.g. from mkcert)
+```
+
+Over plain HTTP, passwords cross the network unencrypted: use `--cert`/`--key` on any network you don't fully
+trust. See [SECURITY.md](SECURITY.md).
+
+## Choosing the application
+
+An app is chosen by tags, in levels that each narrow the previous one (an empty level is skipped):
+
+1. **Project**: one of the selected projects, or a custom tag marked *counts as project*;
+2. **AND application**: one of the selected applications, or a custom tag marked *counts as application*;
+3. **AND extra filters**: any custom tag marked *extra filter*.
+
+Tags marked **always include** add resources regardless. Tags are compared loosely (case, spaces, hyphens and
+underscores are ignored) and **inherited** from the resource group, from a parent resource named in a tag
+(e.g. `cm-resource-parent` from Cost Management / the FinOps toolkit) and, for Databricks contents, from the
+workspace. "Project" and "application" each cover several tag keys (`project, x_project, workload, product, team,
+system, systems` and `application, app, x_application, service, services` by default).
+
+On top of the tagged resources, the auditor follows evidence from them:
+
+| Evidence | Comes from |
+|---|---|
+| Config | App settings and connection strings (reduced to what they point at), App Service plans, API Management backends and callers |
+| Identity | Roles and Key Vault access policies held by the app's managed identities |
+| Network | VNet integration, private endpoints, peerings, log destinations |
+| Deployment | Resources deployed in the same ARM deployment |
+| Code | The app's repositories mention it (hostname, Key Vault reference, resource ID or name) |
+| Docs | Confluence pages about the app mention it (weaker: docs go stale) |
+| Name | Its name contains one of the app's keywords (weakest) |
+
+The same settings in `config/config.json` (see `config/config.example.json`):
+
+```json
+"application": {
+  "displayName": "Orders",
+  "select": {
+    "projects": ["retail"],
+    "applications": ["orders"],
+    "tags": [{"key": "repo", "value": "orders-service", "role": "application"}]
+  },
+  "keywords": ["orders"],
+  "repositories": [{"url": "https://dev.azure.com/contoso/retail/_git/orders-service", "paths": ["infra"]}],
+  "confluence": {"url": "https://wiki.example.com", "spaces": ["ORD"], "pages": [], "children": true, "search": true}
+}
+```
+
+## Code repositories and Confluence
+
+- **Repositories**: Azure DevOps, GitHub or any `https://`/`git@` URL (optional branch and folders), or a local
+  folder. Azure DevOps signs in with a personal access token (*Code (read)*) saved from Settings, else
+  `AZURE_DEVOPS_PAT`, else your `az login`. **Test connection** checks access without downloading anything.
+- **Confluence (Data Center / Server)**: spaces, specific pages (with their child pages), and an optional
+  whole-wiki search for the app's keywords. Page text and draw.io / Gliffy diagrams are scanned; later runs only
+  re-read pages that changed.
+
+Tokens are kept in the macOS Keychain, or the OS credential store through the optional `keyring` package
+(`pip install -r requirements-optional.txt`), never in config files. Only file paths, page links and what matched
+are saved, never code or page text. Secret-looking text is reported by kind and location only.
+
+## Sharing with viewers
+
+The owner shares a subscription from the account menu (**Viewer access**). Each shared subscription gets its own
+generated password, shown once and listed as *subscription (app) – ••••last4* with a Revoke button. Viewers see
+that subscription's dashboards and app map only: no settings, no exports, no printing.
+
+```bash
+python src/admin.py set-password        # change the owner password
+python src/admin.py list-shares         # viewer shares
+python src/admin.py revoke-all-shares
+```
+
+## Refreshing part of an audit
+
+```bash
+python src/collect_details.py data/audit-<time> --posture-only     # Resource Graph, Defender, Policy
+python src/collect_details.py data/audit-<time> --databricks-only  # Databricks contents and billing tags
+python src/repo_scan.py data/audit-<time>
+python src/confluence_scan.py data/audit-<time>
+python src/generate-dashboard-generic.py data/audit-<time>
+python src/generate-app-dashboard-generic.py data/audit-<time>
+```
+
+## Development
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest
+```
+
+The tests run on a fictional audit (`tests/fixtures/contoso.py`) and never touch Azure, the network or your
+credential store. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains the design and
+[CONTRIBUTING.md](CONTRIBUTING.md) the ground rules, the first of which is: **no real data in code, tests, docs or
+screenshots**.
+
+## Security
+
+Read [SECURITY.md](SECURITY.md) for what the auditor reads and stores, and how to report a vulnerability
+privately.
+
+## License
+
+[Apache-2.0](LICENSE). Bundled third-party code is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,0 +1,37 @@
+{
+  "organization": {
+    "displayName": "Contoso"
+  },
+  "subscription": {
+    "name": "contoso-prod-or-subscription-id",
+    "displayName": "Contoso Prod"
+  },
+  "application": {
+    "displayName": "Orders",
+    "select": {
+      "projects": ["retail"],
+      "applications": ["orders"],
+      "tags": [
+        {"key": "repo", "value": "orders-service", "role": "application"},
+        {"key": "ftk-tool", "value": "FinOps hubs", "role": "include"}
+      ]
+    },
+    "tagKeys": {
+      "application": ["application", "app", "x_application", "service", "services"],
+      "project": ["project", "x_project", "workload", "product", "team", "system", "systems"],
+      "parent": ["cm-resource-parent"]
+    },
+    "keywords": ["orders"],
+    "repositories": [
+      {"url": "https://dev.azure.com/contoso/retail/_git/orders-service", "branch": "main", "paths": ["infra", "src/OrdersApi"]},
+      {"path": "/path/to/a/local/checkout"}
+    ],
+    "confluence": {
+      "url": "https://wiki.example.com",
+      "spaces": ["ORD"],
+      "pages": [],
+      "children": true,
+      "search": true
+    }
+  }
+}
