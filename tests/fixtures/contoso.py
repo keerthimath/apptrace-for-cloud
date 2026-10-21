@@ -3,8 +3,10 @@ A small, fictional audit ("Contoso Prod") written in the same layout scripts/aud
 
 The orders app has a dev and a prod environment. Its resource groups carry the app's tags, so resources inherit
 them. The web apps' settings point at storage, a Key Vault and an outside search service; the dev app calls the
-prod API (a cross-environment link); the prod VNet peers with a hub VNet in another subscription. A payments
-database and a legacy tool sit in the same subscription but are not part of the app.
+prod API (a cross-environment link); the prod VNet peers with a hub VNet in another subscription. Inside resources:
+model deployments in an AI account, an API on the prod API Management with a dev route, and Data Factory pipelines
+and a linked service pointing at storage. A payments database and a legacy tool sit in the same subscription but are
+not part of the app.
 """
 
 import json
@@ -40,6 +42,8 @@ def resources(extra=()):
         _res('rg-orders-prod', 'Microsoft.KeyVault/vaults', 'kv-orders-prod'),
         _res('rg-orders-prod', 'Microsoft.ApiManagement/service', 'apim-orders-prod'),
         _res('rg-orders-prod', 'Microsoft.Network/virtualNetworks', 'vnet-orders-prod'),
+        _res('rg-orders-prod', 'Microsoft.CognitiveServices/accounts', 'ai-orders-prod', kind='OpenAI'),
+        _res('rg-orders-prod', 'Microsoft.DataFactory/factories', 'adf-orders-prod'),
         _res('rg-shared', 'Microsoft.DocumentDB/databaseAccounts', 'payments-db-prod', tags={'application': 'payments'}),
         _res('rg-shared', 'Microsoft.Web/sites', 'legacy-report-tool', kind='app'),
     ]
@@ -97,4 +101,31 @@ def build(root, name='audit-20260101_100000', extra_resources=(), weak_tls=False
         {**rs[8], 'properties': {'virtualNetworkPeerings': [{'name': 'to-hub', 'properties': {'remoteVirtualNetwork': {
             'id': f'/subscriptions/{OTHER_SUB}/resourceGroups/rg-hub/providers/Microsoft.Network/virtualNetworks/vnet-hub'}}}]}},
     ])
+    write(audit / '01-overview' / 'child-resources.json', children())
     return audit
+
+
+def children():
+    """01-overview/child-resources.json, as collect_details.child_rows writes it."""
+    ai = rid('rg-orders-prod', 'Microsoft.CognitiveServices/accounts', 'ai-orders-prod')
+    apim = rid('rg-orders-prod', 'Microsoft.ApiManagement/service', 'apim-orders-prod')
+    adf = rid('rg-orders-prod', 'Microsoft.DataFactory/factories', 'adf-orders-prod')
+
+    def row(parent, child, name, **extra):
+        return {'id': f'{parent}/{child}/{name}', 'name': name, 'type': f"{parent.split('/providers/')[1].rsplit('/', 1)[0]}/{child}",
+                'parentId': parent, 'childType': child, 'state': 'Succeeded', 'created': '2026-01-01', 'tags': {},
+                'properties': {}, **extra}
+    deployment = lambda name, model, upgrade: row(
+        ai, 'deployments', name, model=model, modelVersion='2026-01-01', modelFormat='OpenAI', sku='GlobalStandard',
+        capacity=50, contentFilter='Microsoft.DefaultV2', versionUpgrade=upgrade)
+    return [
+        deployment('chat', 'gpt-chat', 'OnceNewDefaultVersionAvailable'),
+        deployment('audio', 'gpt-audio-preview', 'NoAutoUpgrade'),
+        row(apim, 'apis', 'orders', apiId='orders', path='orders', protocols=['https'],
+            serviceUrl='https://orders-api-prod.azurewebsites.net', subscriptionRequired=False, operationCount=3,
+            operations=[{'method': 'GET', 'route': '/orders/{id}', 'name': 'Get order'},
+                        {'method': 'POST', 'route': '/orders', 'name': 'Create order'},
+                        {'method': 'POST', 'route': '/orders-dev', 'name': 'Create order (dev)'}]),
+        row(adf, 'linkedservices', 'ls-orders-storage',
+            properties={'type': 'AzureBlobStorage', 'serviceEndpoint': 'https://stordersprod.blob.core.windows.net'}),
+    ] + [row(adf, 'pipelines', f'copy-orders-{i}', properties={'activities': '2'}) for i in range(10)]

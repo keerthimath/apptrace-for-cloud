@@ -35,6 +35,11 @@ configure them, Azure DevOps, git and Confluence). Secret values are never writt
   deployment, code, docs or name), what changed since the last audit, what the app depends on **outside the
   subscription**, and links between environments (a QA app calling a production API) flagged as findings.
 - **App map**: the app as a diagram, one environment at a time, with cross-environment links drawn in red.
+- **What's inside each resource**: model deployments in AI / Foundry accounts, APIs and their routes in API
+  Management, queues and topics, event hubs, databases, slots, ML endpoints, Data Factory pipelines and linked
+  services, and any other child type a service publishes. They're searchable (e.g. by route), get their own checks,
+  and link what they point at. Services that don't publish their child types are listed in
+  `config/child-types.json`; add a line there to cover a new one.
 - **Databricks**: serving endpoints, clusters, jobs, warehouses, pipelines and apps inside each workspace, with
   checks for always-on compute, oversized jobs and production catalogs reachable from non-production workspaces.
   Without workspace access, endpoints and jobs are still found from Azure billing tags.
@@ -169,6 +174,7 @@ python src/admin.py revoke-all-shares
 ```bash
 python src/collect_details.py data/audit-<time> --posture-only     # Resource Graph, Defender, Policy
 python src/collect_details.py data/audit-<time> --databricks-only  # Databricks contents and billing tags
+python src/collect_details.py data/audit-<time> --contents-only    # what's inside resources (deployments, APIs, ...)
 python src/repo_scan.py data/audit-<time>
 python src/confluence_scan.py data/audit-<time>
 python src/generate-dashboard-generic.py data/audit-<time>

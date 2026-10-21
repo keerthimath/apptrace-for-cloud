@@ -1,6 +1,7 @@
 """Code repository and Confluence scanning: input checks, page and diagram parsing, folder limits and secrets."""
 
 import base64
+import json
 import urllib.parse
 import zlib
 
@@ -79,3 +80,25 @@ def test_tokens_go_to_the_credential_store(no_credential_store):
     assert repo_scan.saved_token() == 'pat456'
     with pytest.raises(ValueError):
         confluence.save_token('https://wiki.example.com', 'has spaces in it')
+
+
+def test_child_type_skip_rules():
+    from collect_details import CHILD_SKIP_RE
+    for name in ('deployments', 'apis', 'queues', 'pipelines', 'linkedservices', 'sqlDatabases', 'eventhubs', 'slots'):
+        assert not CHILD_SKIP_RE.search(name), name
+    for name in ('listKeys', 'secrets', 'namedValues', 'federatedIdentityCredentials', 'diagnosticSettings',
+                 'blobServices', 'SOA', 'extensions', 'users', 'backupShortTermRetentionPolicies'):
+        assert CHILD_SKIP_RE.search(name), name
+
+
+def test_child_rows_scrub_secrets_and_add_model_details():
+    from collect_details import child_rows
+    parent = {'id': '/subscriptions/0/resourceGroups/rg/providers/Microsoft.CognitiveServices/accounts/ai',
+              'type': 'Microsoft.CognitiveServices/accounts'}
+    item = {'id': parent['id'] + '/deployments/chat', 'name': 'chat', 'type': 'Microsoft.CognitiveServices/accounts/deployments',
+            'sku': {'name': 'GlobalStandard', 'capacity': 50},
+            'properties': {'model': {'name': 'gpt-chat', 'version': '1', 'format': 'OpenAI'}, 'provisioningState': 'Succeeded',
+                           'note': 'DefaultEndpointsProtocol=https;AccountName=x;AccountKey=' + 'A' * 86 + '==;'}}
+    [row] = child_rows(parent, 'deployments', '2024-10-01', [item])
+    assert row['model'] == 'gpt-chat' and row['capacity'] == 50 and row['state'] == 'Succeeded'
+    assert row.get('_secretsFound') and 'A' * 86 not in json.dumps(row)

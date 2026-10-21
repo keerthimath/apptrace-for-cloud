@@ -1,0 +1,23 @@
+{
+  "_comment": "Child resource types to list inside each resource, in addition to the ones Azure's provider metadata publishes (some services don't publish theirs). Key: parent resource type; value: child type names as they appear in ARM URLs. Add a line to cover a new service. 'skip': whole child types never listed (noise for an app view); names matching the skip rules in src/collect_details.py (settings, secrets, keys, users, ...) are never listed either.",
+  "Microsoft.CognitiveServices/accounts": ["deployments", "projects", "connections"],
+  "Microsoft.ApiManagement/service": ["apis", "products", "backends", "gateways"],
+  "Microsoft.MachineLearningServices/workspaces": ["onlineEndpoints", "batchEndpoints", "serverlessEndpoints", "computes", "connections"],
+  "Microsoft.ServiceBus/namespaces": ["queues", "topics"],
+  "Microsoft.EventHub/namespaces": ["eventhubs"],
+  "Microsoft.DocumentDB/databaseAccounts": ["sqlDatabases", "mongodbDatabases", "cassandraKeyspaces", "gremlinDatabases", "tables"],
+  "Microsoft.Web/sites": ["slots", "functions"],
+  "Microsoft.Sql/servers": ["databases", "elasticPools"],
+  "Microsoft.DBforPostgreSQL/flexibleServers": ["databases"],
+  "Microsoft.DBforMySQL/flexibleServers": ["databases"],
+  "Microsoft.DataFactory/factories": ["pipelines", "linkedservices", "triggers", "integrationRuntimes"],
+  "Microsoft.Synapse/workspaces": ["sqlPools", "bigDataPools"],
+  "Microsoft.ContainerService/managedClusters": ["agentPools"],
+  "Microsoft.App/managedEnvironments": ["daprComponents"],
+  "Microsoft.Search/searchServices": ["sharedPrivateLinkResources"],
+  "Microsoft.EventGrid/topics": ["eventSubscriptions"],
+  "Microsoft.EventGrid/systemTopics": ["eventSubscriptions"],
+  "Microsoft.Logic/workflows": ["triggers"],
+  "skip": ["Microsoft.OperationalInsights/workspaces/tables", "Microsoft.Compute/virtualMachineScaleSets/virtualMachines",
+           "Microsoft.Compute/virtualMachineScaleSets/networkInterfaces"]
+}

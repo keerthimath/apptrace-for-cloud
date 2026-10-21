@@ -18,7 +18,7 @@ az login ─► scripts/audit-resources.sh ─► data/audit-YYYYMMDD_HHMMSS/ �
 
 | Folder | Written by | Holds |
 |---|---|---|
-| `01-overview/` | audit script, `collect_details.py` | all resources, resource groups, Resource Graph properties, deployments, subscriptions |
+| `01-overview/` | audit script, `collect_details.py` | all resources, resource groups, Resource Graph properties, deployments, subscriptions, child resources (`child-resources.json`) |
 | `02-compute/` … `09-databricks/` | audit script, `collect_details.py` | per-type details: web apps and their (sanitised) settings, API Management backends, storage, Key Vaults, identities, role assignments, Defender, Policy, networking, Databricks workspaces and their contents, Databricks billing tags |
 | `10-reports/` | audit script, generators | `AUDIT_SUMMARY.txt` (the subscription name is read from here), `app-membership.json` |
 | `11-repos/` | `repo_scan.py` | references found in code |
@@ -30,7 +30,7 @@ az login ─► scripts/audit-resources.sh ─► data/audit-YYYYMMDD_HHMMSS/ �
 
 | Module | Role |
 |---|---|
-| `collect_details.py` | Details list commands don't return: Resource Graph, Defender, Policy, app settings (reduced to references), Databricks contents and billing tags, API Management backends and callers, diagnostics, deployments |
+| `collect_details.py` | Details list commands don't return: Resource Graph, Defender, Policy, app settings (reduced to references), Databricks contents and billing tags, API Management backends and callers, diagnostics, deployments, child resources |
 | `resource_details.py` | Turns an audit folder into resource records: categories, environments, settings and **findings** (built-in checks, Defender, Policy, MCSB controls) |
 | `azure_refs.py` | Finds references to Azure resources in text (hostnames, Key Vault references, resource IDs, serving endpoints) and secret-looking text; resolves references to resources |
 | `app_tags.py` | Tag rules: inherited tags (resource group, parent resource, Databricks workspace) and the levelled app selection (project AND application AND extra filters) |
@@ -45,6 +45,22 @@ az login ─► scripts/audit-resources.sh ─► data/audit-YYYYMMDD_HHMMSS/ �
 | `generate-app-dashboard-generic.py` | Builds `app-dashboard.html` and `app-map.html` |
 | `admin.py` | Owner password, viewer shares, login cookie key, background audit runner |
 | `web_server.py` | Flask server: sign-in, roles, settings form, subscription picker, viewer access, connection tests |
+
+## Child resources
+
+Many services hold the parts an app actually uses one level down: model deployments in an AI account, APIs in API
+Management, queues in Service Bus. `collect_child_resources` finds them without per-service code:
+
+1. **Which child types**: each resource provider's published metadata (`az provider show`), plus
+   `config/child-types.json` for services that don't publish theirs, minus `CHILD_SKIP_RE` (actions, settings,
+   infrastructure plumbing, and anything holding secrets or naming people) and the catalog's `skip` list.
+2. **Probe, then list**: each type is tried on one resource; types the service answers with a list are then listed
+   for every resource of that kind (within a call budget). Refusals are expected and not reported.
+3. **Rows**: name, state, created date and a few scalar properties (scrubbed of secrets), plus richer fields for
+   known types (model and throughput for deployments; path, backend and routes for APIs).
+
+Children inherit tags and environment from their parent, join the app with it (as strongly as the parent did), and
+link whatever their properties point at. On the map, more than 8 children of one type are summed up on the parent.
 
 ## Design rules
 

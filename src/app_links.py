@@ -59,7 +59,8 @@ def _load(audit, rel):
 
 
 def audit_resources(audit_dir):
-    """Resources of an audit, plus the components inside its Databricks workspaces (with parentId)."""
+    """Resources of an audit, plus what sits inside them (with parentId): Databricks workspace contents and child
+    resources such as model deployments, APIs, queues and databases."""
     resources = _load(audit_dir, '01-overview/all-resources.json') or []
     parents = {r['id'].lower(): {'id': r['id'], 'name': r['name'], 'rg': r.get('resourceGroup', ''),
                                  'location': r.get('location', ''), 'env': get_environment(r['name'], r.get('resourceGroup', ''))}
@@ -68,7 +69,10 @@ def audit_resources(audit_dir):
     return resources + [{'id': c['id'], 'name': c['name'], 'type': c['type'], 'resourceGroup': c['rg'], 'tags': c['tags'],
                          'parentId': c['id'].rsplit('/', 2)[0],
                          'aliases': [v for k, v, _ in c['config'] if k.startswith('Serves')]}
-                        for c in databricks_component_records(audit_dir, parents)]
+                        for c in databricks_component_records(audit_dir, parents)] + \
+        [{'id': c['id'], 'name': c['name'], 'type': c['type'], 'resourceGroup': c.get('resourceGroup') or c['id'].split('/')[4],
+          'tags': c.get('tags') or {}, 'parentId': c['parentId']}
+         for c in _load(audit_dir, '01-overview/child-resources.json') or [] if c.get('id') and c.get('parentId')]
 
 
 def tag_index(audit_dir, keys):
@@ -175,6 +179,7 @@ class AppLinks:
         self._follow_deployments(apps)
         self._external_from_properties()
         self._from_docs()
+        self._follow_children()
         for u in self.repo_scan.get('unresolved', []):
             ref = u.get('ref') or _ref_from_label(u)
             if ref:
@@ -200,6 +205,28 @@ class AppLinks:
         for u in self.docs_scan.get('unresolved', []):
             if u.get('aboutApp') and u.get('ref'):
                 self.add_external(u['ref'], f"Confluence: {u['title']}", f"doc:{u['pageId']}")
+
+    def _follow_children(self):
+        """Child resources (model deployments, APIs, pipelines, ...) of resources in the app join it, with evidence as
+        strong as their parent's. What they point at joins too, connected to the parent: a Data Factory linked
+        service naming a Databricks workspace, an API Management API's backend URL."""
+        for c in _load(self.audit, '01-overview/child-resources.json') or []:
+            parent = self.index.by_id.get(str(c.get('parentId') or '').lower())
+            if not parent or parent['id'].lower() not in self.evidence:
+                continue
+            child = self.index.by_id.get(c['id'].lower())
+            if child and c['id'].lower() not in self.evidence:
+                self.add(child, self.evidence[parent['id'].lower()][0][0], f"Inside {parent['name']}")
+            values = list((c.get('properties') or {}).values()) + [c.get('serviceUrl') or '']
+            kind = c.get('childType') or c['type'].rsplit('/', 1)[-1]
+            linked = set()
+            for ref in find_refs(json.dumps(values)):
+                for target in self.index.resolve_all(ref):
+                    if target['id'].lower() in (parent['id'].lower(), c['id'].lower()) or target['id'] in linked:
+                        continue
+                    linked.add(target['id'])
+                    self.add(target, 'config', f"{parent['name']}: {kind} {c['name']}")
+                    self.edge(parent, target, 'config', f"{kind} {c['name']}")
 
     def _external_from_properties(self):
         """References in the Resource Graph properties of every linked resource that point outside this audit."""

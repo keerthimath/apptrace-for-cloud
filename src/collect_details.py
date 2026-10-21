@@ -24,6 +24,8 @@ Writes into the audit directory:
   07-monitoring/defender.json         Defender for Cloud secure score and unhealthy recommendations
   07-monitoring/policy.json           Azure Policy non-compliant resources, with policy display names
   01-overview/subscriptions.json      ids and names of the subscriptions this account can see
+  01-overview/child-resources.json    model deployments and Foundry projects in AI accounts, APIs and their routes
+                                      in API Management
   02-compute/apim-backends.json       API Management backends and callers (URLs only, from backends,
                                       API service URLs and policies; policy text is not kept)
   09-databricks/billing-tags.json     Databricks cost for the last 30 days per workspace and per serving
@@ -67,18 +69,21 @@ def last_denied_action():
     return getattr(_last, 'denied', None)
 
 
-def az(*args):
-    """Run an az command and return parsed JSON, or None if it fails."""
-    _last.denied = None
+def az(*args, quiet=False):
+    """Run an az command and return parsed JSON, or None if it fails. quiet: don't print a failure (for probes,
+    where a refusal is an expected answer); it is still kept in _last.error."""
+    _last.denied = _last.error = None
     try:
         result = subprocess.run(['az', *args, '--output', 'json'], capture_output=True, text=True, timeout=300)
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f'   ! az {" ".join(args[:3])}: {e}', file=sys.stderr)
         return None
     if result.returncode != 0:
-        err = ' '.join(result.stderr.split()) or 'failed'
+        err = _last.error = ' '.join(result.stderr.split()) or 'failed'
         denied = DENIED_RE.search(err)
-        if denied:
+        if quiet:
+            pass
+        elif denied:
             _last.denied = denied.group(1)
             print(f'   ! az {" ".join(args[:4])}: permission denied, needs {denied.group(1)}', file=sys.stderr)
         else:
@@ -570,6 +575,172 @@ def collect_apim_backends(audit, resources):
     save(audit / '02-compute' / 'apim-backends.json', [b for group in pmap(one, services) for b in group])
 
 
+CHILD_TYPES_FILE = Path(__file__).resolve().parent.parent / 'config' / 'child-types.json'
+# Child types never listed: actions, settings, diagnostics and infrastructure plumbing (noise: VM extensions, DNS
+# records, encryption and backup settings), and anything that holds or names secrets or people (keys, secrets, tokens,
+# credentials, certificates, users, subscriptions, named values, ...). Whole types can be skipped in the catalog.
+CHILD_SKIP_RE = re.compile(
+    r'^(list|test|generate|move|validate|check|import|purge|query|metadata|metrics|events|usages?|operations?|providers|'
+    r'diagnosticsettings|eventgridfilters|privatelinkresources|privateendpointconnections?|reports|advisors|aggregated|'
+    r'recommended|restorabledropped|recoverable|serviceobjectives|automatictuning|networkconfig|networkrulesets|'
+    r'managedtrafficconfig|lastknowngood|premieraddons|silos|hoboconfigurations|capabilityhosts|managednetworks|'
+    r'encryptionscopes|advancedplatformmetrics|communicationlinks|dnsaliases|syncagents|jobaccounts|'
+    r'secrets?|keys?|tokens?|credential|certificates?|tdecertificates|encryptionprotector|accesspolicies|'
+    r'authorization|administrators|users?|localusers|subscriptions|namedvalues|properties|identityproviders|portal|'
+    r'tenant|delegationsettings|contacts|signin|signup|notifications|templates)'
+    r'|^(extensions|runcommands|hostnamebindings|taggedtrafficconsumers|virtualnetworklinks|privatednszonelinks|'
+    r'transparentdataencryption|ledgerdigestuploads|vulnerabilityassessments?|vulnerabilityassessmentscans|backup\w*|'
+    r'geobackuppolicies|replicationlinks|maintenancewindows?|advisors|auditingsettings|extendedauditingsettings|scopemaps)$'
+    r'|^(blob|table|queue|file)?services$'
+    r'|^(a|aaaa|caa|cname|mx|ns|ptr|soa|srv|txt|all|recordsets)$'  # DNS records
+    r'|(policies|policy|settings|setting|configuration|configurations|config|proxies|proxy|operationresults|'
+    r'estimates|assessments|sas|rules|rulesets|results|credentials?|secrets?|keys|tokens|passwords?)$', re.I)
+CHILD_CALL_BUDGET = 4000
+MAX_CHILDREN = 200  # per parent and child type; more are counted, not listed
+
+
+def stable_api(versions):
+    versions = sorted(versions or [], reverse=True)
+    return next((v for v in versions if 'preview' not in v), versions[0] if versions else None)
+
+
+def collect_child_resources(audit, resources):
+    """What sits inside resources that Azure lists as one item: model deployments and projects in AI accounts, APIs
+    and their routes in API Management, queues and topics, databases, slots, endpoints, pipelines, ...
+
+    Child types come from each provider's published metadata plus config/child-types.json (services that don't
+    publish theirs); CHILD_SKIP_RE leaves out actions, settings, secrets and people. Each type is tried on one
+    resource first and dropped if the service refuses it. Read-only; properties are scrubbed of secrets."""
+    try:
+        raw = json.loads(CHILD_TYPES_FILE.read_text())
+    except (OSError, ValueError):
+        raw = {}
+    catalog = {k.lower(): v for k, v in raw.items() if '/' in k}
+    skip_types = {t.lower() for t in raw.get('skip') or []}
+    parents = [r for r in resources if r.get('id') and r.get('type')]
+    namespaces = sorted({r['type'].split('/')[0].lower() for r in parents})
+
+    def provider(ns):
+        res = az('provider', 'show', '-n', ns, '--query', 'resourceTypes[].{t:resourceType, v:apiVersions}')
+        return ns, {x['t'].lower(): (x['t'], stable_api(x['v'])) for x in res or [] if x.get('t')}
+    meta = dict(pmap(provider, namespaces))
+
+    plan = {}  # (parent type, child name) -> api version
+    for ptype in sorted({r['type'].lower() for r in parents}):
+        ns, rest = ptype.split('/', 1)
+        types = meta.get(ns, {})
+        parent_api = (types.get(rest) or (None, None))[1]
+        children = {}  # child name (as Azure spells it) -> API version
+        for t, (orig, api) in types.items():  # published by the provider: one level below this type
+            if t.startswith(rest + '/') and t.count('/') == rest.count('/') + 1:
+                children[orig.split('/')[-1]] = api
+        for c in catalog.get(ptype, []):  # not published; use the parent type's API version
+            if c.lower() not in {k.lower() for k in children}:
+                children[c] = parent_api
+        for c, api in children.items():
+            if api and not CHILD_SKIP_RE.search(c) and f'{ptype}/{c.lower()}' not in skip_types:
+                plan[(ptype, c)] = api
+    if not plan:
+        return
+    by_type = {}
+    for r in parents:
+        by_type.setdefault(r['type'].lower(), []).append(r)
+    print(f'Collecting child resources: {len(plan)} child types across {len({p for p, _ in plan})} resource types...')
+
+    calls = {'n': 0}
+
+    def arm_list(url):
+        out, nxt = [], url
+        for _ in range(20):
+            calls['n'] += 1
+            res = az('rest', '--method', 'get', '--url', nxt, quiet=True)
+            if res is None and 'Too Many Requests' in (_last.error or ''):
+                time.sleep(10)  # throttled: one retry
+                res = az('rest', '--method', 'get', '--url', nxt, quiet=True)
+            if not isinstance(res, dict) or not isinstance(res.get('value'), list):
+                return out if out else None  # an error, or a single settings object rather than a collection
+            out += res['value']
+            nxt = res.get('nextLink')
+            if not nxt or len(out) >= MAX_CHILDREN:
+                break
+        return out
+
+    def list_children(job):
+        parent, child, api = job
+        items = arm_list(f"https://management.azure.com{parent['id']}/{child}?api-version={api}")
+        return job, items
+
+    # Probe each child type on one resource; keep the types the service answers with a list.
+    probes = [(by_type[pt][0], c, api) for (pt, c), api in plan.items()]
+    rows, working = [], set()
+    for (parent, child, api), items in pmap(list_children, probes):
+        if items is not None:
+            working.add((parent['type'].lower(), child))
+            rows += child_rows(parent, child, api, items)
+    rest_jobs = [(r, c, plan[(pt, c)]) for (pt, c) in working for r in by_type[pt][1:]]
+    if len(rest_jobs) + calls['n'] > CHILD_CALL_BUDGET:
+        print(f'   ! {len(rest_jobs)} more calls needed; listing the first {CHILD_CALL_BUDGET - calls["n"]}', file=sys.stderr)
+        rest_jobs = rest_jobs[:max(0, CHILD_CALL_BUDGET - calls['n'])]
+    for (parent, child, api), items in pmap(list_children, rest_jobs):
+        if items:
+            rows += child_rows(parent, child, api, items)
+    # API Management APIs: their operations are the routes, one level further down.
+    apis = [r for r in rows if r['type'].lower() == 'microsoft.apimanagement/service/apis']
+
+    def routes(row):
+        ops = arm_list(f"https://management.azure.com{row['id']}/operations?api-version={row['_api']}") or []
+        return row, ops
+    for row, ops in pmap(routes, apis):
+        row['operations'] = [{'method': (o.get('properties') or {}).get('method'), 'route': (o.get('properties') or {}).get('urlTemplate'),
+                              'name': (o.get('properties') or {}).get('displayName')} for o in ops[:300]]
+        row['operationCount'] = len(ops)
+    known = {r['id'].lower() for r in parents}  # some children (SQL databases) are listed as resources already
+    rows = [r for r in rows if r['id'].lower() not in known]
+    for r in rows:
+        r.pop('_api', None)
+    save(audit / '01-overview' / 'child-resources.json', rows)
+    kinds = {}
+    for r in rows:
+        kinds[r['type'].split('/')[-1]] = kinds.get(r['type'].split('/')[-1], 0) + 1
+    print(f"   {calls['n']} calls, {len(working)} child types answered: "
+          + (', '.join(f'{n} {k}' for k, n in sorted(kinds.items(), key=lambda kv: -kv[1])) or 'none found'))
+
+
+def child_rows(parent, child, api, items):
+    """Child items as rows: name, type, a few scalar properties (scrubbed), plus richer fields for known types."""
+    rows = []
+    for item in items[:MAX_CHILDREN]:
+        if not isinstance(item, dict) or not item.get('id'):
+            continue
+        clean, found = scrub_secrets(item)
+        props = clean.get('properties') if isinstance(clean.get('properties'), dict) else {}
+        if props.get('isCurrent') is False:  # an older revision (API Management)
+            continue
+        # Scalar properties, how many items each list holds (a pipeline's activities), and the scalar settings in
+        # typeProperties (what a linked service or dataset points at).
+        summary = {k: v for k, v in props.items() if isinstance(v, (str, int, float, bool)) and v != '' and len(str(v)) <= 200}
+        summary.update({k: f'{len(v)}' for k, v in props.items() if isinstance(v, list) and v})
+        tp = props.get('typeProperties') if isinstance(props.get('typeProperties'), dict) else {}
+        summary.update({k: v for k, v in tp.items() if isinstance(v, (str, int, float, bool)) and v != '' and len(str(v)) <= 200})
+        row = {'id': clean['id'], 'name': (props.get('displayName') or clean.get('name') or '').split('/')[-1],
+               'type': clean.get('type') or f"{parent['type']}/{child}", 'parentId': parent['id'], 'childType': child,
+               'state': props.get('provisioningState') or props.get('state') or props.get('status'),
+               'created': ((clean.get('systemData') or {}).get('createdAt') or '')[:10], 'tags': clean.get('tags') or {},
+               'properties': dict(list(summary.items())[:14]), '_api': api}
+        if found:
+            row['_secretsFound'] = found
+        t = row['type'].lower()
+        if t == 'microsoft.cognitiveservices/accounts/deployments':
+            model, sku = props.get('model') or {}, clean.get('sku') or {}
+            row.update(model=model.get('name'), modelVersion=model.get('version'), modelFormat=model.get('format'),
+                       sku=sku.get('name'), capacity=sku.get('capacity'), contentFilter=props.get('raiPolicyName'),
+                       versionUpgrade=props.get('versionUpgradeOption'))
+        elif t == 'microsoft.apimanagement/service/apis':
+            row.update(apiId=clean.get('name'), path=props.get('path'), protocols=props.get('protocols') or [],
+                       serviceUrl=props.get('serviceUrl'), subscriptionRequired=props.get('subscriptionRequired'))
+        rows.append(row)
+    return rows
+
 # Tags Databricks puts on every Azure usage line, so Cost Management names what ran inside a workspace.
 BILLING_TAGS = ('EndpointName', 'RunName')
 BILLING_DAYS = 30
@@ -654,7 +825,7 @@ def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     if len(args) != 1:
         print(__doc__)
-        print('Add --databricks-only or --posture-only to refresh just that part of an existing audit.')
+        print('Add --databricks-only, --posture-only or --contents-only to refresh just that part of an existing audit.')
         sys.exit(1)
     audit = Path(args[0])
     resources = load(audit / '01-overview' / 'all-resources.json')
@@ -662,6 +833,9 @@ def main():
         print(f'No resources in {audit}/01-overview/all-resources.json; run the list commands first.')
         sys.exit(1)
     sub = current_subscription().get('id')
+    if '--contents-only' in sys.argv:  # model deployments and API routes of an existing audit
+        collect_child_resources(audit, resources)
+        return
     if '--databricks-only' in sys.argv:
         collect_databricks_components(audit, resources)
         if sub:
@@ -677,6 +851,7 @@ def main():
     collect_app_config(audit, resources)
     collect_key_vaults(audit, resources)
     collect_apim_backends(audit, resources)
+    collect_child_resources(audit, resources)
     collect_databricks(audit, resources)
     collect_databricks_components(audit, resources)
     if sub:
