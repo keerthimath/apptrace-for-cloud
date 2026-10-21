@@ -42,6 +42,7 @@ SOURCES = {
     'graph': '01-overview/resource-graph.json',
     'appconfig': '02-compute/app-config.json',
     'dbxbilling': '09-databricks/billing-tags.json',
+    'children': '01-overview/child-resources.json',
 }
 
 
@@ -73,6 +74,8 @@ def compare(curr_records, prev_records, curr_dir, prev_dir):
     def keep_resource(r):
         if r.get('fromBilling') and 'dbxbilling' not in both:
             return False
+        if r.get('source') == 'children':
+            return 'children' in both
         return not r.get('parent') or 'databricks' in both  # Databricks contents need both audits to have them
 
     def keep_finding(text):

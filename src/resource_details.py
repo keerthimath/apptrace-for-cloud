@@ -318,6 +318,8 @@ BENCHMARK = {
     'TLS below 1.2 allowed': 'DP-3',
     'FTP allowed without TLS': 'DP-3',
     'Secret in the resource definition': 'IM-8',
+    'API accepts plain HTTP': 'DP-3',
+    'API callable without a subscription key': 'IM-1',
     'Shared key access enabled': 'IM-1',
     'API key auth enabled': 'IM-1',
     'Local auth enabled': 'IM-1',
@@ -469,6 +471,7 @@ def load_resources(audit_dir):
     add_workspace_summaries(records, audit_dir)
     records += databricks_component_records(audit_dir, {r['id'].lower(): r for r in records
                                                         if r['type'].lower() == 'microsoft.databricks/workspaces'})
+    records += child_resource_records(audit_dir, {r['id'].lower(): r for r in records if not r.get('parent')})
     return records
 
 
@@ -804,6 +807,114 @@ def billing_component_records(audit_dir, workspaces_by_id, records):
                     'openLabel': 'Open in Databricks',
                 })
     return extra
+
+
+# ---------------------------------------------------------------- contents of AI accounts and API Management
+
+UPGRADE = {'OnceNewDefaultVersionAvailable': 'when a new default version is available',
+           'OnceCurrentVersionExpired': 'only when the current version retires',
+           'NoAutoUpgrade': 'never automatically'}
+NONPROD_ROUTE = re.compile(r'(?:^|[-_/.])(dev|develop|test|testing|qa|uat|stag|staging|sandbox)(?:$|[-_/.{])', re.I)
+
+
+def _words(key):
+    """'provisioningState' -> 'Provisioning state'."""
+    w = re.sub(r'(?<=[a-z0-9])(?=[A-Z])', ' ', str(key)).replace('_', ' ').strip().lower()
+    return w[:1].upper() + w[1:]
+
+
+CHILD_WORDS = {'linkedservices': 'linked service', 'integrationruntimes': 'integration runtime', 'eventhubs': 'event hub',
+               'eventsubscriptions': 'event subscription', 'consumergroups': 'consumer group', 'dataflows': 'data flow',
+               'datasets': 'dataset', 'bigdatapools': 'big data pool', 'sqlpools': 'SQL pool'}
+
+
+def _singular(child):
+    """'deployments' -> 'deployment', 'sqlDatabases' -> 'SQL database', 'agentPools' -> 'agent pool'."""
+    if str(child).lower() in CHILD_WORDS:
+        return CHILD_WORDS[str(child).lower()]
+    w = _words(child).lower().replace('sql ', 'SQL ').replace('api', 'API') if child.lower() != 'apis' else 'APIs'
+    if w.endswith('ss'):
+        return w
+    for plural, single in (('ies', 'y'), ('sses', 'ss'), ('xes', 'x'), ('s', '')):
+        if w.endswith(plural):
+            return w[: -len(plural)] + single
+    return w
+
+
+def child_resource_records(audit_dir, parents_by_id):
+    """Child resources found inside other resources (01-overview/child-resources.json): model deployments, APIs and
+    their routes, queues, databases, slots, endpoints, pipelines, ... Each sits under its parent: same resource
+    group, region and environment. Known types get a tailored view; any other type shows its main properties."""
+    records = []
+    for c in load_json(Path(audit_dir) / '01-overview' / 'child-resources.json') or []:
+        parent = parents_by_id.get(str(c.get('parentId') or '').lower())
+        if not parent or not c.get('id'):
+            continue
+        t = c['type'].lower()
+        kind = _singular(c.get('childType') or c['type'].split('/')[-1])
+        config, findings, search = [], [], []
+        if t == 'microsoft.cognitiveservices/accounts/deployments':
+            kind = 'model deployment'
+            config.append(['Model', ' '.join(x for x in (c.get('model'), c.get('modelVersion')) if x)
+                           + (f" ({c['modelFormat']})" if c.get('modelFormat') else ''), None])
+            if c.get('sku'):
+                provisioned = 'provisioned' in c['sku'].lower()
+                amount = f"{c['capacity']} PTU" if provisioned else f"{c['capacity']}K tokens per minute"
+                config.append(['Throughput', f"{c['sku']}, {amount}" if c.get('capacity') is not None else c['sku'], None])
+            config.append(['Content filter', ('default (' + c['contentFilter'] + ')') if str(c.get('contentFilter') or '').startswith('Microsoft.')
+                           else (c.get('contentFilter') or 'none set'), None])
+            if c.get('versionUpgrade'):
+                config.append(['Model upgrades', UPGRADE.get(c['versionUpgrade'], c['versionUpgrade']),
+                               'warn' if c['versionUpgrade'] == 'NoAutoUpgrade' else None])
+            if 'preview' in str(c.get('model') or '').lower():
+                findings.append(['warn', 'Preview model in use'])
+            if c.get('versionUpgrade') == 'NoAutoUpgrade':
+                findings.append(['warn', 'Model version never upgrades automatically'])
+            search = [str(c.get('model') or '')]
+        elif t == 'microsoft.apimanagement/service/apis':
+            kind = 'API'
+            ops = c.get('operations') or []
+            config.append(['Path', '/' + str(c.get('path') or '').lstrip('/'), None])
+            config.append(['Protocols', ', '.join(c.get('protocols') or []) or '?',
+                           'warn' if 'http' in [p.lower() for p in c.get('protocols') or []] else None])
+            config.append(['Backend', c.get('serviceUrl') or 'set by a backend or policy', None])
+            config.append(['Subscription key', 'required' if c.get('subscriptionRequired') else 'not required',
+                           None if c.get('subscriptionRequired') else 'warn'])
+            routes = [f"{o.get('method') or '?'} {o.get('route') or ''}" for o in ops]
+            for r in routes[:40]:
+                config.append(['Route', r, None])
+            if c.get('operationCount', len(ops)) > 40:
+                config.append(['Route', f"and {c.get('operationCount', len(ops)) - 40} more", None])
+            if c.get('subscriptionRequired') is False:
+                findings.append(['warn', 'API callable without a subscription key'])
+            if 'http' in [p.lower() for p in c.get('protocols') or []]:
+                findings.append(['warn', 'API accepts plain HTTP'])
+            other_env = sorted({o.get('route') for o in ops if NONPROD_ROUTE.search(str(o.get('route') or ''))})
+            if parent['env'] == 'Production' and other_env:
+                findings.append(['warn', 'Non-production routes on a production API'])
+                config.append(['Non-production routes', ', '.join(other_env[:10]), 'warn'])
+            search = routes + [c.get('apiId') or '', c.get('serviceUrl') or '']
+        else:  # any other child type: its main properties
+            for k, v in (c.get('properties') or {}).items():
+                if k.lower() in ('provisioningstate', 'displayname', 'etag', 'id', 'resourceguid', 'uniqueidentifier'):
+                    continue
+                config.append([_words(k), str(v), None])
+        secrets_found = c.get('_secretsFound') or []
+        if secrets_found:
+            findings.append(['bad', 'Secret in the resource definition'])
+            config.append(['Secret in definition', '; '.join(sorted({f"{x['kind']} at {x['path']}" for x in secrets_found}))[:400]
+                           + ' (value not saved; move it to Key Vault and rotate it)', 'bad'])
+        if c.get('state') and str(c['state']).lower() not in ('succeeded', 'active', 'running', 'enabled', 'ready', 'online'):
+            findings.append(['info', f"{kind[0].upper()}{kind[1:]} state: {c['state']}"])
+        records.append({
+            'name': c.get('name') or c['id'].rsplit('/', 1)[-1], 'type': c['type'], 'category': parent['category'],
+            'env': parent['env'] if get_environment(c.get('name') or '') == 'Unclassified' else get_environment(c['name']),
+            'rg': parent['rg'], 'location': parent['location'], 'kind': kind, 'sku': c.get('sku'), 'state': c.get('state'),
+            'created': c.get('created') or '', 'changed': '', 'tags': c.get('tags') or {}, 'id': c['id'], 'roles': None,
+            'config': config, 'findings': findings, 'parent': parent['name'], 'source': 'children',
+            'search': ' '.join(search),
+        })
+    return records
 
 
 def _date(text):

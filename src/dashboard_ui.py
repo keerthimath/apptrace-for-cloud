@@ -863,7 +863,7 @@ function matches(r) {
   if (state.sev && !['new', 'external'].includes(state.sev) && !r.findings.some(f => f[0] === state.sev)) return false;
   if (state.finding && !r.findings.some(([l, t]) => l + '|' + t === state.finding)) return false;
   if (!state.q) return true;
-  const hay = [r.name, r.display, r.type, r.rg, r.location, r.kind, r.category, r.link, r.parent, ...(r.evidence || []).map(e => e[1]),
+  const hay = [r.name, r.display, r.type, r.rg, r.location, r.kind, r.category, r.link, r.parent, r.search, ...(r.evidence || []).map(e => e[1]),
                ...Object.entries(r.tags).flat()].join(' ').toLowerCase();
   return state.q.toLowerCase().split(/\s+/).every(w => hay.includes(w));
 }

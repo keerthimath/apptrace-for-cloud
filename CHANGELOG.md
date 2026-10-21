@@ -7,6 +7,10 @@ First public release.
 - Audit a subscription with your `az login`: resources, settings, role assignments, Resource Graph, Defender for
   Cloud, Azure Policy, Databricks workspace contents (and, without workspace access, serving endpoints and jobs
   from billing tags), API Management backends and callers.
+- **What's inside resources**: model deployments, APIs and their routes, queues, event hubs, databases, slots,
+  endpoints, pipelines and linked services, found generically from each service's published child types plus
+  `config/child-types.json`. Children inherit their parent's tags and environment, get their own checks (preview
+  models, APIs without a subscription key, non-production routes on a production API) and link what they point at.
 - **All resources** dashboard: findings (built-in checks with Microsoft cloud security benchmark controls,
   Defender, Policy), filters, grouping, CSV and PDF export of the expanded groups.
 - **Application** dashboard: resources chosen by tags (project AND application AND extra filters, with inherited

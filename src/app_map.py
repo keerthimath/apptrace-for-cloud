@@ -42,8 +42,8 @@ def lane_of(node):
     t = node['type'].lower()
     if node.get('external'):
         return 'Outside this subscription'
-    if t in ('repository', 'confluence page', 'microsoft.apimanagement/service', 'microsoft.network/applicationgateways',
-             'microsoft.network/frontdoors') or t.startswith('microsoft.cdn/'):
+    if t in ('repository', 'confluence page', 'microsoft.network/applicationgateways', 'microsoft.network/frontdoors') \
+            or t.startswith(('microsoft.cdn/', 'microsoft.apimanagement/service')):
         return 'Entry & code'
     if t == 'unity catalog model':
         return 'AI, data & messaging'
@@ -74,9 +74,26 @@ def _node(r):
     return node
 
 
+MAX_CHILD_NODES = 8  # more children of one type in one resource are summed up on the parent instead of drawn
+
+
 def build_graph(audit_dir, records, link_edges, get_environment):
     nodes = {r['id'].lower(): _node(r) for r in records}
     edges = {}
+    groups = defaultdict(list)  # (parent id, child type) -> child node ids
+    for r in records:
+        if r.get('source') == 'children':
+            groups[(r['id'].lower().rsplit('/', 2)[0], r['type'].lower())].append(r['id'].lower())
+    for (pid, _), ids in groups.items():
+        if pid in nodes and not nodes[pid]['external']:
+            for cid in ids:  # children sit in their parent's lane (a Cosmos DB database next to its account)
+                if lane_of(nodes[cid]) != 'Entry & code':
+                    nodes[cid]['lane'] = nodes[pid]['lane']
+        if len(ids) > MAX_CHILD_NODES and pid in nodes:
+            kind = nodes[ids[0]]['kind']
+            nodes[pid]['config'].append(['Contains', f'{len(ids)} {kind}s', None])
+            for cid in ids:
+                del nodes[cid]
 
     def edge(a, b, kind, label, guess=False):
         a, b = a.lower(), b.lower()
@@ -112,8 +129,8 @@ def build_graph(audit_dir, records, link_edges, get_environment):
             edge(e['from'], e['to'], e['kind'], e['label'])
 
     for n in list(nodes.values()):
-        # Databricks contents sit inside their workspace.
-        if n['type'].lower().startswith('microsoft.databricks/workspaces/'):
+        # Databricks contents and other child resources sit inside their parent.
+        if n['type'].lower().startswith('microsoft.databricks/workspaces/') or n['type'].count('/') >= 2:
             edge(n['id'].rsplit('/', 2)[0], n['id'], 'contains', 'contains')
         # Serving endpoint -> the Unity Catalog models it serves.
         for key, value, _ in n['config']:
