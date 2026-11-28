@@ -2,10 +2,11 @@
 """
 Flask web server for the AppTrace for Cloud dashboards.
 
-  /                               Home: links to both dashboards and the settings form
-  /dashboards/dashboard.html      All resources (from the newest audit)
-  /dashboards/app-dashboard.html  Application dashboard
-  /dashboards/app-map.html        Application map
+  /                               Home: links to the dashboards and the settings form
+  /ui/all, /ui/app, /ui/map       The dashboards: the React web app in web/dist (All resources, Application, App map)
+  /api/data/all, /api/data/app    Their data, from the viewed subscription's newest audit
+  /api/graph/<file>               App graph downloads (owner)
+  /api/offline-copy               The dashboards as one HTML file with the data, opening without a server (owner)
   /api/config                     GET the settings, or POST them (password) to save and start a new audit
   /api/config/reset               POST (password) to reset the form's fields
   /api/audit/status               GET the state of the background audit run
@@ -57,7 +58,7 @@ SESSION_HOURS = 12  # a sign-in without "keep me signed in" lasts this long
 OWNER_ONLY = ('/api/config', '/api/tags', '/api/subscriptions', '/api/viewers', '/api/confluence', '/api/repos')
 OPEN_PATHS = ('/login', '/logout')
 
-DASHBOARD_FILES = {'dashboard.html', 'app-dashboard.html', 'app-map.html'}
+OLD_PAGES = {'dashboard.html': '/ui/all', 'app-dashboard.html': '/ui/app', 'app-map.html': '/ui/map'}  # before 0.2
 # The fields the settings form edits; reset only touches these.
 # subscription.name and repositories are deliberately not reset.
 FORM_FIELDS = [('organization', 'displayName'), ('subscription', 'displayName'),
@@ -90,7 +91,7 @@ def audits_by_subscription():
             continue
         for d in base.iterdir():
             if d.is_dir() and AUDIT_DIR_PATTERN.match(d.name) and not (d / '.in-progress').exists() \
-                    and (d / 'dashboard.html').exists():
+                    and ((d / 'dashboard-data.json').exists() or (d / 'dashboard.html').exists()):
                 sub = audit_subscription(d) or 'Unknown subscription'
                 if sub not in latest or d.name > latest[sub].name:
                     latest[sub] = d
@@ -242,15 +243,6 @@ def login_page(nxt, error):
 </form></main></body></html>'''
 
 
-# Sent with every dashboard a viewer opens: no CSV/PDF/PNG export, and the browser's own print comes out blank.
-# (Viewers can still read everything on screen; this stops bulk copies, not looking.)
-EXPORT_BUTTONS = ['#exportCsv', '#exportPdf', '#findingsCsv', '#pngBtn', '#graphExport']
-VIEWER_LOCK = f'''<style>{', '.join(EXPORT_BUTTONS)} {{ display: none !important; }}
-@media print {{ body {{ display: none !important; }} }}</style>
-<script>{' '.join(f"document.querySelector('{b}')?.remove();" for b in EXPORT_BUTTONS)}</script>
-'''
-
-
 def audit_running():
     """An error response while an audit runs: changing settings mid-run would mix two configurations."""
     if runner.status()['state'] == 'running':
@@ -284,13 +276,9 @@ def regenerate_dashboards():
         return None
     record_settings(audit, config)
     with _regenerate_lock:
-        all_html, all_resources = _all_generator.generate_dashboard_html(audit, config)
-        (audit / 'dashboard.html').write_text(all_html)
-        _all_generator.write_dashboard_data(audit, config)
+        all_resources = _all_generator.write_dashboard_data(audit, config)
         if app_configured(config):
-            app_html, app_resources, map_html, graph = _app_generator.generate_app_dashboard(audit, config)
-            _app_generator.write_app_files(audit, app_html, map_html, graph)
-            _app_generator.write_app_data(audit, config)
+            app_resources = _app_generator.write_app_files(audit, config)
         else:
             _app_generator.remove_app_files(audit)
             app_resources = None
@@ -826,17 +814,17 @@ def index():
         index, tagged = app_links.tag_index(audit, keys)  # includes inherited tags and Databricks contents
         catalog = tag_catalog(index, [r['id'] for r in tagged], source='audit', subscription=audit_subscription(audit))
         cards = [destination(
-            '/dashboards/dashboard.html', 'All resources',
+            '/ui/all', 'All resources',
             f'Every resource in {esc(n["subscription"])} with its settings, findings, tags and role assignments.',
-            dashboard_stats(resources), (audit / 'dashboard.html').exists(),
+            dashboard_stats(resources), (audit / 'dashboard-data.json').exists() or (audit / 'dashboard.html').exists(),
             'python3 src/generate-dashboard-generic.py')]
         if app_configured(config):
             app_res = _app_generator.app_resources(audit, keywords, sel, keys)[0]
             cards.append(destination(
-                '/dashboards/app-dashboard.html', n['application'],
+                '/ui/app', n['application'],
                 (app_tags.selection_html(sel, keywords) or 'Resources from the code repositories')
                 + '<span class="hint">Plus everything their settings, identities, network, deployments and code point at.</span>',
-                dashboard_stats(app_res), (audit / 'app-dashboard.html').exists(),
+                dashboard_stats(app_res), (audit / 'app-data.json').exists() or (audit / 'app-dashboard.html').exists(),
                 'python3 src/generate-app-dashboard-generic.py'))
         else:
             cards.append('<div class="panelbox dest"><h2>No application selected</h2><p>Only the All resources dashboard '
@@ -1068,16 +1056,6 @@ def subscriptions():
     return jsonify({'subscriptions': [{'name': s['name'], 'isDefault': bool(s.get('isDefault'))} for s in SUBSCRIPTION_CACHE['data']]})
 
 
-@app.route('/dashboards/comprehensive')
-def comprehensive_dashboard():
-    return redirect('/dashboards/dashboard.html')
-
-
-@app.route('/dashboards/application')
-def application_dashboard():
-    return redirect('/dashboards/app-dashboard.html')
-
-
 DATA_FILES = {'all': 'dashboard-data.json', 'app': 'app-data.json'}
 WEB_DIST = ROOT / 'web' / 'dist'  # the React dashboards, built with `npm run build` in web/
 
@@ -1120,12 +1098,24 @@ def api_graph(name):
     return send_from_directory(audit, name, mimetype=graph_export.EXPORT_FILES[name], as_attachment=True)
 
 
+def build_missing_data(audit):
+    """An audit made before 0.2 has HTML pages and no data files: build them once, with the settings it was made with."""
+    config = settings_for_audit(audit, load_config())
+    with _regenerate_lock:
+        if not (audit / DATA_FILES['all']).exists():
+            _all_generator.write_dashboard_data(audit, config)
+        if app_configured(config) and not (audit / DATA_FILES['app']).exists():
+            _app_generator.write_app_files(audit, config)
+
+
 @app.route('/api/data/<kind>')
 def api_data(kind):
     """A dashboard's data for the web app: the subscription being viewed, newest finished audit."""
     if kind not in DATA_FILES:
         abort(404)
     audit = current_audit()
+    if audit and not (audit / DATA_FILES[kind]).exists():
+        build_missing_data(audit)
     if not audit or not (audit / DATA_FILES[kind]).exists():
         return jsonify({'error': 'not found'}), 404
     data = json.loads((audit / DATA_FILES[kind]).read_text())
@@ -1134,21 +1124,13 @@ def api_data(kind):
 
 
 @app.route('/dashboards/<name>')
-def dashboard_file(name):
-    if name in graph_export.EXPORT_FILES:  # app graph downloads are exports: owner only, like CSV and PDF
-        audit = current_audit()
-        if current_role() != 'owner' or not audit or not (audit / name).exists():
-            abort(404)
-        return send_from_directory(audit, name, mimetype=graph_export.EXPORT_FILES[name], as_attachment=True)
-    if name not in DASHBOARD_FILES:
-        abort(404)
-    audit = current_audit()
-    if not audit or not (audit / name).exists():
-        return redirect('/')
-    text = (audit / name).read_text()
-    if current_role() != 'owner':
-        text = text.replace('</body>', VIEWER_LOCK + '</body>', 1)
-    return Response(text.replace('</body>', PICKER_JS + '</body>', 1), mimetype='text/html')
+def old_dashboard_url(name):
+    """Links and bookmarks from versions before 0.2, which served HTML pages here."""
+    if name in OLD_PAGES:
+        return redirect(OLD_PAGES[name], code=301)
+    if name in graph_export.EXPORT_FILES:
+        return redirect(f'/api/graph/{name}', code=301)
+    abort(404)
 
 
 ME_CACHE = {}

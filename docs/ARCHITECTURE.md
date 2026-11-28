@@ -1,17 +1,18 @@
 # Architecture
 
 AppTrace is a set of collectors that write an **audit folder**, generators that turn an audit folder into
-static HTML pages, and a small web server for settings, sign-in and serving those pages. Every page is
-self-contained (its data is embedded as JSON), so a generated dashboard also opens straight from disk.
+**dashboard data** (JSON), a React web app (`web/`) that shows it, and a Flask server for sign-in, settings and
+serving the app and its data.
 
 ```
-az login ─► scripts/audit-resources.sh ─► data/audit-YYYYMMDD_HHMMSS/ ─► generators ─► dashboard.html
-             (az CLI lists, Section 1-10)     01-overview/ … 12-docs/                 app-dashboard.html
-             src/collect_details.py (11)      10-reports/AUDIT_SUMMARY.txt            app-map.html
-             src/repo_scan.py (12)            settings-used.json
-             src/confluence_scan.py (13)                                    ▲
-                                                                            │ serves, adds sign-in,
-                                                         src/web_server.py ─┘ settings, subscription picker
+az login ─► scripts/audit-resources.sh ─► data/audit-YYYYMMDD_HHMMSS/ ─► generators ─► dashboard-data.json
+             (az CLI lists, Section 1-10)     01-overview/ … 12-docs/                 app-data.json (+ app map)
+             src/collect_details.py (11)      10-reports/AUDIT_SUMMARY.txt            app-graph.json/.graphml/.mmd
+             src/repo_scan.py (12)            settings-used.json                              │
+             src/confluence_scan.py (13)                                                       ▼
+                                   web/ (React) ◄── /api/data/all|app ── src/web_server.py (sign-in, roles,
+                                   at /ui/all, /ui/app, /ui/map                              settings, picker)
+                                   offline copy: web/dist-offline + data ── src/offline_copy.py (owner)
 ```
 
 ## Audit folder
@@ -35,17 +36,41 @@ az login ─► scripts/audit-resources.sh ─► data/audit-YYYYMMDD_HHMMSS/ �
 | `azure_refs.py` | Finds references to Azure resources in text (hostnames, Key Vault references, resource IDs, serving endpoints) and secret-looking text; resolves references to resources |
 | `app_tags.py` | Tag rules: inherited tags (resource group, parent resource, Databricks workspace) and the levelled app selection (project AND application AND extra filters) |
 | `app_links.py` | Which resources belong to the app and why: tags, keywords, settings, identities, network, deployments, code, docs; outside dependencies; edges for the map |
-| `app_map.py` | The app as a graph per environment, with cross-environment links, laid out in lanes and drawn with Cytoscape.js |
+| `app_map.py` | The app as a graph per environment, with cross-environment links, laid out in lanes (drawn by the web app with Cytoscape.js) |
 | `graph_export.py` | The app graph as JSON, GraphML and Mermaid files (`app-graph.*`), from the app map's data |
 | `audit_diff.py` | Changes since the previous audit of the same subscription |
 | `repo_scan.py` | Clones (shallow) and scans repositories, optionally only some folders |
 | `confluence.py`, `confluence_scan.py` | Confluence Data Center / Server client and page / diagram scanner |
 | `keychain.py` | Access tokens in the OS credential store |
-| `dashboard_ui.py` | Shared page shell, styles and browser scripts; settings snapshots |
-| `generate-dashboard-generic.py` | Builds `dashboard.html` (all resources) |
-| `generate-app-dashboard-generic.py` | Builds `app-dashboard.html`, `app-map.html` and the `app-graph.*` exports |
+| `dashboard_data.py` | Shared pieces of the dashboard data: header, audit info, posture, changes, app selection, resource list |
+| `dashboard_ui.py` | Config and audit-folder helpers, settings snapshots; page shell and styles of the server's own pages |
+| `generate-dashboard-generic.py` | Writes `dashboard-data.json` (all resources) |
+| `generate-app-dashboard-generic.py` | Writes `app-data.json` (the app's resources, evidence, Confluence and repository results, app map) and the `app-graph.*` exports |
+| `offline_copy.py` | The dashboards as one HTML file with an audit's data, opening without a server (owner only) |
 | `admin.py` | Owner password, viewer shares, login cookie key, background audit runner |
-| `web_server.py` | Flask server: sign-in, roles, settings form, subscription picker, viewer access, connection tests |
+| `web_server.py` | Flask server: sign-in, roles, settings form, subscription picker, viewer access, connection tests; serves `web/dist` at `/ui/` and the data at `/api/data/` |
+
+## Web app (`web/`)
+
+Vite, React and TypeScript, versions pinned in `web/package-lock.json`. `npm run build` writes two builds:
+
+- `web/dist/`: served by Flask at `/ui/`. The pages (`all`, `app`, `map`) fetch `/api/data/all` and `/api/data/app`;
+  each response says the reader's role and whether exports are allowed, and the server refuses export downloads to
+  viewers. The app map (Cytoscape.js) is a separate chunk loaded only on the map page.
+- `web/dist-offline/index.html`: the same app in one file, the template `offline_copy.py` puts an audit's data into
+  (`window.__APPTRACE_DATA__`); it then uses hash routes (`#all`, `#app`, `#map`) and fetches nothing.
+
+| Path | Role |
+|---|---|
+| `src/App.tsx` | Loads the data, picks the page, sign-in redirect |
+| `src/components/Shell.tsx` | Top bar: pages, subscription picker, theme, account menu (offline copy for the owner) |
+| `src/components/ResourceList.tsx` | Summary, findings, filters, grouping, rows and detail panels, CSV and print-to-PDF |
+| `src/components/Sections.tsx` | Changes since the last audit, app selection, access gaps, Confluence, repositories |
+| `src/components/AppMap.tsx` | The app map: one environment at a time, focus, search, cross-environment links, PNG, graph downloads |
+| `src/types.ts` | The data's shape, matching `dashboard_data.py` and the generators |
+
+Releases ship both builds in `apptrace-for-cloud-<version>.tar.gz` (`.github/workflows/release.yml`), so running
+AppTrace needs no Node.
 
 ## Child resources
 
@@ -71,10 +96,12 @@ link whatever their properties point at. On the map, more than 8 children of one
   docs) is labelled as such, and naming-based links on the map are drawn dashed.
 - **Compare like with like.** Change tracking only compares data both audits collected, so adding a check doesn't
   produce a wave of "new" findings.
-- **Static output.** Generators write plain HTML with embedded data; the server only adds sign-in and settings.
+- **Data, then views.** Generators write plain JSON with no HTML in it (a span in `backticks` is shown as code);
+  the web app only displays it. The server decides who gets which data and downloads.
 
 ## Tests
 
 `tests/fixtures/contoso.py` writes a small fictional audit folder. The tests run the real collectors' outputs
 through linking, the generators, the app map, change tracking, the scanners and the server's sign-in and roles.
-They never touch Azure, the network or the real credential store.
+They never touch Azure, the network or the real credential store. The web app's tests (Vitest, `web/src/test/`)
+render the pages from the same fictional audit, written to JSON by `tests/make_web_fixtures.py`.

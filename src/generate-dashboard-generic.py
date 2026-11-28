@@ -1,50 +1,27 @@
 #!/usr/bin/env python3
 """
-All-resources dashboard generator
+All-resources dashboard data
 
-Writes dashboard.html into an audit directory: every resource in the
-subscription with its settings, findings, tags and role assignments.
+Writes dashboard-data.json into an audit directory: every resource in the subscription with its settings, findings,
+tags and role assignments. The web app (web/, served at /ui/all) shows it.
 
 Usage: python3 src/generate-dashboard-generic.py [audit_dir]
        (defaults to the newest data/audit-YYYYMMDD_HHMMSS directory)
 """
 
-import html
 import sys
-from datetime import datetime
 from pathlib import Path
 
 import audit_diff
 import dashboard_data as dd
-from dashboard_ui import settings_for_audit, audit_meta, find_latest_audit, load_config, names, posture_meta, resource_dashboard
+from dashboard_ui import GROUP_OPTIONS, find_latest_audit, load_config, names, settings_for_audit
 from resource_details import load_resources
 
-
-def generate_dashboard_html(audit_dir, config):
-    n = names(config)
-    resources = load_resources(audit_dir)
-    previous = audit_diff.previous_audit(audit_dir)
-    changes = audit_diff.compare(resources, load_resources(previous), audit_dir, previous) if previous else None
-    eyebrow = html.escape(' · '.join(x for x in (n['organization'], n['subscription']) if x))
-    return resource_dashboard(
-        title=f"All resources · {n['subscription']}",
-        eyebrow=eyebrow,
-        heading='All resources',
-        meta=audit_meta(audit_dir) + posture_meta(audit_dir),
-        changes=changes,
-        resources=resources,
-        config=config,
-        active='all',
-        default_group='category',
-        footer=f"Generated {datetime.now():%Y-%m-%d %H:%M} from <code>{html.escape(str(audit_dir))}</code>",
-        empty_message=f'No resources found. Check that <code>{html.escape(str(audit_dir))}/01-overview/all-resources.json</code> exists.',
-    ), resources
-
+DASHBOARD_DATA = 'dashboard-data.json'
 
 
 def dashboard_data(audit_dir, config):
-    """The All resources page as data for the web app."""
-    from dashboard_ui import GROUP_OPTIONS
+    """The All resources page as data for the web app. Returns (data, resources)."""
     resources = load_resources(audit_dir)
     previous = audit_diff.previous_audit(audit_dir)
     changes = audit_diff.compare(resources, load_resources(previous), audit_dir, previous) if previous else None
@@ -54,13 +31,12 @@ def dashboard_data(audit_dir, config):
                                          has_previous=bool(changes))), resources
 
 
-DASHBOARD_DATA = 'dashboard-data.json'
-
-
 def write_dashboard_data(audit_dir, config):
-    """The All resources page's data for the web app (dashboard-data.json)."""
-    data, _ = dashboard_data(audit_dir, config)
+    """Write dashboard-data.json; returns the resources."""
+    data, resources = dashboard_data(audit_dir, config)
     (Path(audit_dir) / DASHBOARD_DATA).write_text(dd.dumps(data), encoding='utf-8')
+    (Path(audit_dir) / 'dashboard.html').unlink(missing_ok=True)  # the HTML page of versions before 0.2
+    return resources
 
 
 def main():
@@ -70,17 +46,13 @@ def main():
         sys.exit(1)
 
     config = settings_for_audit(audit_dir, load_config())
-    print("📊 Generating dashboard")
+    print("📊 Building the All resources dashboard")
     print(f"   Subscription: {names(config)['subscription']}")
     print(f"   Audit directory: {audit_dir}")
-
-    html_content, resources = generate_dashboard_html(audit_dir, config)
-    output_file = Path(audit_dir) / 'dashboard.html'
-    output_file.write_text(html_content)
-    write_dashboard_data(audit_dir, config)
-
-    print(f"\n✨ Dashboard created: {output_file} ({len(resources)} resources)")
-    print(f"   open {output_file}")
+    resources = write_dashboard_data(audit_dir, config)
+    print(f"\n✨ Dashboard data written: {Path(audit_dir) / DASHBOARD_DATA} ({len(resources)} resources)")
+    print("   Open it with ./start-dashboard.sh (http://localhost:8000/ui/all), or make an offline copy with "
+          "python3 src/offline_copy.py")
 
 
 if __name__ == '__main__':

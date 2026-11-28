@@ -22,7 +22,7 @@ def template(tmp_path, monkeypatch):
 @pytest.fixture
 def built(audit, config, app_gen):
     load_script('generate-dashboard-generic.py').write_dashboard_data(audit, config)
-    app_gen.write_app_data(audit, config)
+    app_gen.write_app_files(audit, config)
     return audit
 
 

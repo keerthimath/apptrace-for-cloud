@@ -1,13 +1,18 @@
 # Third-party notices
 
-## Cytoscape.js 3.28.1
+The web app (`web/`) is bundled into `web/dist/` and `web/dist-offline/` with these libraries (installed from npm at
+the versions pinned in `web/package-lock.json`), all under the MIT License below. Build-only tools (Vite, TypeScript,
+Vitest and their dependencies) are not shipped.
 
-`src/vendor/cytoscape.min.js`, embedded in the generated app map pages. Unmodified copy of
-<https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js>
-(sha384-J7Q85oZE4GJ/e7+n2aOQsLXfDwwfnA8S2nZAL5BpFsfpCF84zQD7LroZ/dMnLgex).
+| Library | Version | Copyright |
+|---|---|---|
+| Cytoscape.js | 3.30.4 | Copyright (c) 2016-2024, The Cytoscape Consortium. |
+| React | 18.3.1 | Copyright (c) Facebook, Inc. and its affiliates. |
+| React DOM | 18.3.1 | Copyright (c) Facebook, Inc. and its affiliates. |
+| scheduler | 0.23.2 | Copyright (c) Facebook, Inc. and its affiliates. |
 
 ```
-Copyright (c) 2016-2023, The Cytoscape Consortium.
+MIT License
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of
 this software and associated documentation files (the “Software”), to deal in
