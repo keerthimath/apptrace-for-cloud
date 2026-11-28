@@ -1078,6 +1078,28 @@ def application_dashboard():
 
 
 DATA_FILES = {'all': 'dashboard-data.json', 'app': 'app-data.json'}
+WEB_DIST = ROOT / 'web' / 'dist'  # the React dashboards, built with `npm run build` in web/
+
+
+@app.route('/ui/')
+@app.route('/ui/<path:path>')
+def web_ui(path=''):
+    """The React dashboards: built files, and index.html for the page routes (all, app, map)."""
+    if not (WEB_DIST / 'index.html').exists():
+        return Response('The web app is not built. Run <code>npm ci && npm run build</code> in <code>web/</code>, '
+                        'or use a release, which includes it.', status=503, mimetype='text/html')
+    if path.startswith('assets/'):
+        return send_from_directory(WEB_DIST, path)
+    return send_from_directory(WEB_DIST, 'index.html', max_age=0)
+
+
+@app.route('/api/graph/<name>')
+def api_graph(name):
+    """App graph downloads for the React app map. Exports: owner only."""
+    audit = current_audit()
+    if name not in graph_export.EXPORT_FILES or current_role() != 'owner' or not audit or not (audit / name).exists():
+        abort(404)
+    return send_from_directory(audit, name, mimetype=graph_export.EXPORT_FILES[name], as_attachment=True)
 
 
 @app.route('/api/data/<kind>')
