@@ -369,6 +369,10 @@ def generate_app_map(audit_dir, config, records, link_edges, notices='', served=
       <input type="search" id="mapSearch" placeholder="Find a resource" aria-label="Find a resource">
       <button type="button" class="btn" id="fitBtn">Fit</button>
       <button type="button" class="btn" id="pngBtn">Save as PNG</button>
+      <span class="map-export" id="graphExport">Graph:
+        <a class="btn" href="app-graph.json" download>JSON</a>
+        <a class="btn" href="app-graph.graphml" download>GraphML</a>
+        <a class="btn" href="app-graph.mmd" download>Mermaid</a></span>
     </div>
   </div>
   <div class="map-legend" id="legend"></div>
@@ -389,7 +393,9 @@ def generate_app_map(audit_dir, config, records, link_edges, notices='', served=
 
 MAP_CSS = '''
 .map-tools { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin: 14px 0 8px; }
-.map-actions { display: flex; gap: 8px; align-items: center; }
+.map-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.map-export { display: inline-flex; gap: 6px; align-items: center; font-size: 12.5px; color: var(--faint); }
+.map-export a.btn { text-decoration: none; }
 .map-actions input { padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; width: 200px; }
 .map-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--muted); margin-bottom: 10px; }
 .map-legend i { display: inline-block; width: 22px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 6px; }

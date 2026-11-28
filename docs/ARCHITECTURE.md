@@ -36,13 +36,14 @@ az login ─► scripts/audit-resources.sh ─► data/audit-YYYYMMDD_HHMMSS/ �
 | `app_tags.py` | Tag rules: inherited tags (resource group, parent resource, Databricks workspace) and the levelled app selection (project AND application AND extra filters) |
 | `app_links.py` | Which resources belong to the app and why: tags, keywords, settings, identities, network, deployments, code, docs; outside dependencies; edges for the map |
 | `app_map.py` | The app as a graph per environment, with cross-environment links, laid out in lanes and drawn with Cytoscape.js |
+| `graph_export.py` | The app graph as JSON, GraphML and Mermaid files (`app-graph.*`), from the app map's data |
 | `audit_diff.py` | Changes since the previous audit of the same subscription |
 | `repo_scan.py` | Clones (shallow) and scans repositories, optionally only some folders |
 | `confluence.py`, `confluence_scan.py` | Confluence Data Center / Server client and page / diagram scanner |
 | `keychain.py` | Access tokens in the OS credential store |
 | `dashboard_ui.py` | Shared page shell, styles and browser scripts; settings snapshots |
 | `generate-dashboard-generic.py` | Builds `dashboard.html` (all resources) |
-| `generate-app-dashboard-generic.py` | Builds `app-dashboard.html` and `app-map.html` |
+| `generate-app-dashboard-generic.py` | Builds `app-dashboard.html`, `app-map.html` and the `app-graph.*` exports |
 | `admin.py` | Owner password, viewer shares, login cookie key, background audit runner |
 | `web_server.py` | Flask server: sign-in, roles, settings form, subscription picker, viewer access, connection tests |
 

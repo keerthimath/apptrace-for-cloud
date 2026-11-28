@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **App graph export**: `app-graph.json`, `app-graph.graphml` and `app-graph.mmd` (Mermaid) next to the app map, with
+  each resource's evidence and cross-environment links marked. The owner downloads them from the app map; viewers
+  don't (like the other exports).
+
 ## 0.1.0 (2026-11-28)
 
 First public release.
