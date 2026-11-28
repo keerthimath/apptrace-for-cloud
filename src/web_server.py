@@ -38,6 +38,7 @@ from flask import Flask, Response, abort, jsonify, redirect, request, send_from_
 import admin
 import confluence
 import graph_export
+import offline_copy
 import app_links
 import app_tags
 import repo_scan
@@ -1091,6 +1092,23 @@ def web_ui(path=''):
     if path.startswith('assets/'):
         return send_from_directory(WEB_DIST, path)
     return send_from_directory(WEB_DIST, 'index.html', max_age=0)
+
+
+@app.route('/api/offline-copy')
+def api_offline_copy():
+    """One HTML file with the viewed audit's dashboards and data, opening without a server. Owner only: it holds
+    the whole inventory and has no sign-in in front of it."""
+    audit = current_audit()
+    if current_role() != 'owner' or not audit:
+        abort(404)
+    try:
+        page, name = offline_copy.build(audit)
+    except offline_copy.NotBuilt as e:
+        return Response(html.escape(str(e)), status=503, mimetype='text/plain')
+    except FileNotFoundError as e:
+        return Response(html.escape(str(e)), status=404, mimetype='text/plain')
+    return Response(page, mimetype='text/html', headers={'Content-Disposition': f'attachment; filename="{name}"',
+                                                         'Cache-Control': 'no-store'})
 
 
 @app.route('/api/graph/<name>')

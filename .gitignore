@@ -67,3 +67,4 @@ notes/
 # Web app (web/): dependencies and build output
 web/node_modules/
 web/dist/
+web/dist-offline/
