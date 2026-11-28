@@ -344,7 +344,8 @@ EDGE_KINDS = [
 ]
 
 
-def generate_app_map(audit_dir, config, records, link_edges, notices='', served=False):
+def map_data(audit_dir, records, link_edges):
+    """What the app map shows: nodes, edges, one view per environment with positions, cross-environment links."""
     from resource_details import get_environment
     nodes, edges = build_graph(audit_dir, records, link_edges, get_environment)
     env_views = views(nodes, edges)
@@ -352,8 +353,12 @@ def generate_app_map(audit_dir, config, records, link_edges, notices='', served=
     for c in cross:
         edges[c['edge']]['cross'] = f"{ENV_SHORT[c['fromEnv']]} → {ENV_SHORT[c['toEnv']]}"
     used = {nid for v in env_views.values() for nid in v['nodes'] + v['tray']}
-    data = {'nodes': {nid: n for nid, n in nodes.items() if nid in used}, 'edges': edges, 'views': env_views,
+    return {'nodes': {nid: n for nid, n in nodes.items() if nid in used}, 'edges': edges, 'views': env_views,
             'lanes': LANES, 'edgeKinds': EDGE_KINDS, 'cross': cross, 'envShort': ENV_SHORT}
+
+
+def generate_app_map(audit_dir, config, records, link_edges, notices='', served=False):
+    data = map_data(audit_dir, records, link_edges)
     n = names(config)
     payload = json.dumps(data, separators=(',', ':'), default=str).replace('</', '<\\/')
     body = f'''<main class="wrap map-page">

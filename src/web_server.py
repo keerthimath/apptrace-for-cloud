@@ -285,9 +285,11 @@ def regenerate_dashboards():
     with _regenerate_lock:
         all_html, all_resources = _all_generator.generate_dashboard_html(audit, config)
         (audit / 'dashboard.html').write_text(all_html)
+        _all_generator.write_dashboard_data(audit, config)
         if app_configured(config):
             app_html, app_resources, map_html, graph = _app_generator.generate_app_dashboard(audit, config)
             _app_generator.write_app_files(audit, app_html, map_html, graph)
+            _app_generator.write_app_data(audit, config)
         else:
             _app_generator.remove_app_files(audit)
             app_resources = None
@@ -1073,6 +1075,22 @@ def comprehensive_dashboard():
 @app.route('/dashboards/application')
 def application_dashboard():
     return redirect('/dashboards/app-dashboard.html')
+
+
+DATA_FILES = {'all': 'dashboard-data.json', 'app': 'app-data.json'}
+
+
+@app.route('/api/data/<kind>')
+def api_data(kind):
+    """A dashboard's data for the web app: the subscription being viewed, newest finished audit."""
+    if kind not in DATA_FILES:
+        abort(404)
+    audit = current_audit()
+    if not audit or not (audit / DATA_FILES[kind]).exists():
+        return jsonify({'error': 'not found'}), 404
+    data = json.loads((audit / DATA_FILES[kind]).read_text())
+    data['viewer'] = {'role': current_role(), 'exports': current_role() == 'owner'}
+    return jsonify(data)
 
 
 @app.route('/dashboards/<name>')

@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 import audit_diff
+import dashboard_data as dd
 from dashboard_ui import settings_for_audit, audit_meta, find_latest_audit, load_config, names, posture_meta, resource_dashboard
 from resource_details import load_resources
 
@@ -40,6 +41,28 @@ def generate_dashboard_html(audit_dir, config):
     ), resources
 
 
+
+def dashboard_data(audit_dir, config):
+    """The All resources page as data for the web app."""
+    from dashboard_ui import GROUP_OPTIONS
+    resources = load_resources(audit_dir)
+    previous = audit_diff.previous_audit(audit_dir)
+    changes = audit_diff.compare(resources, load_resources(previous), audit_dir, previous) if previous else None
+    return dd.page('all', header=dd.header(config, 'All resources', 'all'), audit=dd.audit_info(Path(audit_dir)),
+                   posture=dd.posture_info(audit_dir), changes=dd.changes_data(changes),
+                   list=dd.resource_list(resources, default_group='category', group_options=GROUP_OPTIONS,
+                                         has_previous=bool(changes))), resources
+
+
+DASHBOARD_DATA = 'dashboard-data.json'
+
+
+def write_dashboard_data(audit_dir, config):
+    """The All resources page's data for the web app (dashboard-data.json)."""
+    data, _ = dashboard_data(audit_dir, config)
+    (Path(audit_dir) / DASHBOARD_DATA).write_text(dd.dumps(data), encoding='utf-8')
+
+
 def main():
     audit_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else find_latest_audit()
     if not audit_dir or not audit_dir.is_dir():
@@ -54,6 +77,7 @@ def main():
     html_content, resources = generate_dashboard_html(audit_dir, config)
     output_file = Path(audit_dir) / 'dashboard.html'
     output_file.write_text(html_content)
+    write_dashboard_data(audit_dir, config)
 
     print(f"\n✨ Dashboard created: {output_file} ({len(resources)} resources)")
     print(f"   open {output_file}")
