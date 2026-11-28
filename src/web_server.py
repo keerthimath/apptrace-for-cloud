@@ -37,6 +37,7 @@ from flask import Flask, Response, abort, jsonify, redirect, request, send_from_
 
 import admin
 import confluence
+import graph_export
 import app_links
 import app_tags
 import repo_scan
@@ -242,7 +243,7 @@ def login_page(nxt, error):
 
 # Sent with every dashboard a viewer opens: no CSV/PDF/PNG export, and the browser's own print comes out blank.
 # (Viewers can still read everything on screen; this stops bulk copies, not looking.)
-EXPORT_BUTTONS = ['#exportCsv', '#exportPdf', '#findingsCsv', '#pngBtn']
+EXPORT_BUTTONS = ['#exportCsv', '#exportPdf', '#findingsCsv', '#pngBtn', '#graphExport']
 VIEWER_LOCK = f'''<style>{', '.join(EXPORT_BUTTONS)} {{ display: none !important; }}
 @media print {{ body {{ display: none !important; }} }}</style>
 <script>{' '.join(f"document.querySelector('{b}')?.remove();" for b in EXPORT_BUTTONS)}</script>
@@ -285,12 +286,10 @@ def regenerate_dashboards():
         all_html, all_resources = _all_generator.generate_dashboard_html(audit, config)
         (audit / 'dashboard.html').write_text(all_html)
         if app_configured(config):
-            app_html, app_resources, map_html = _app_generator.generate_app_dashboard(audit, config)
-            (audit / 'app-dashboard.html').write_text(app_html)
-            (audit / 'app-map.html').write_text(map_html)
+            app_html, app_resources, map_html, graph = _app_generator.generate_app_dashboard(audit, config)
+            _app_generator.write_app_files(audit, app_html, map_html, graph)
         else:
-            (audit / 'app-dashboard.html').unlink(missing_ok=True)
-            (audit / 'app-map.html').unlink(missing_ok=True)
+            _app_generator.remove_app_files(audit)
             app_resources = None
     return {'audit': audit.name, 'resources': len(all_resources),
             'appResources': None if app_resources is None else len(app_resources)}
@@ -1078,6 +1077,11 @@ def application_dashboard():
 
 @app.route('/dashboards/<name>')
 def dashboard_file(name):
+    if name in graph_export.EXPORT_FILES:  # app graph downloads are exports: owner only, like CSV and PDF
+        audit = current_audit()
+        if current_role() != 'owner' or not audit or not (audit / name).exists():
+            abort(404)
+        return send_from_directory(audit, name, mimetype=graph_export.EXPORT_FILES[name], as_attachment=True)
     if name not in DASHBOARD_FILES:
         abort(404)
     audit = current_audit()

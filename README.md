@@ -35,6 +35,9 @@ configure them, Azure DevOps, git and Confluence). Secret values are never writt
   deployment, code, docs or name), what changed since the last audit, what the app depends on **outside the
   subscription**, and links between environments (a QA app calling a production API) flagged as findings.
 - **App map**: the app as a diagram, one environment at a time, with cross-environment links drawn in red.
+- **App graph export**: the same graph as `app-graph.json`, `app-graph.graphml` (Gephi, yEd, Neo4j, NetworkX) and
+  `app-graph.mmd` (Mermaid, for wikis and pull requests), written next to the app map and downloadable from it by the
+  owner. Each resource keeps its evidence; cross-environment links are marked.
 - **What's inside each resource**: model deployments in AI / Foundry accounts, APIs and their routes in API
   Management, queues and topics, event hubs, databases, slots, ML endpoints, Data Factory pipelines and linked
   services, and any other child type a service publishes. They're searchable (e.g. by route), get their own checks,

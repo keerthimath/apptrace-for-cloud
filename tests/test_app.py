@@ -38,13 +38,13 @@ def test_dashboards_and_map_render(audit, config, app_gen):
     all_gen = load_script('generate-dashboard-generic.py')
     page, resources = all_gen.generate_dashboard_html(audit, config)
     assert '<html' in page.lower() and len(resources) == len(contoso.resources()) + len(contoso.children())
-    app_page, app_records, map_page = app_gen.generate_app_dashboard(audit, config)
+    app_page, app_records, map_page, _ = app_gen.generate_app_dashboard(audit, config)
     assert 'Orders' in app_page and 'id="map-data"' in map_page
     assert '<script src=' not in map_page  # Cytoscape is embedded: the map loads nothing from a third party
 
 
 def test_cross_environment_link_is_flagged(audit, config, app_gen):
-    _, records, map_page = app_gen.generate_app_dashboard(audit, config)
+    _, records, map_page, _ = app_gen.generate_app_dashboard(audit, config)
     data = json.loads(map_page.split('id="map-data">')[1].split('</script>')[0].replace('<\\/', '</'))
     pairs = {(data['nodes'][c['from']]['name'], data['nodes'][c['to']]['name']) for c in data['cross']}
     assert ('orders-api-dev', 'apim-orders-prod') in pairs  # the dev app calls the production API
@@ -57,7 +57,7 @@ def test_changes_since_last_audit(tmp_path, config, app_gen):
     extra = contoso._res('rg-orders-prod', 'Microsoft.Storage/storageAccounts', 'stordersarchive', kind='StorageV2')
     later = contoso.build(tmp_path, 'audit-20260108_100000', extra_resources=[extra], weak_tls=True)
     app_gen.generate_app_dashboard(tmp_path / 'audit-20260101_100000', config)  # records the first audit's app
-    _, records, _ = app_gen.generate_app_dashboard(later, config)
+    _, records, _, _ = app_gen.generate_app_dashboard(later, config)
     archive = next(r for r in records if r['name'] == 'stordersarchive')
     assert archive.get('isNew')
     prod = next(r for r in records if r['name'] == 'stordersprod')
@@ -86,7 +86,7 @@ def test_child_resources_join_the_app_and_link_what_they_point_at(audit, config,
 
 
 def test_many_children_are_summed_up_on_the_map(audit, config, app_gen):
-    _, _, map_page = app_gen.generate_app_dashboard(audit, config)
+    _, _, map_page, _ = app_gen.generate_app_dashboard(audit, config)
     data = json.loads(map_page.split('id="map-data">')[1].split('</script>')[0].replace('<\\/', '</'))
     names = {n['name'] for n in data['nodes'].values()}
     assert 'chat' in names and 'copy-orders-0' not in names  # 10 pipelines are more than the map draws one by one

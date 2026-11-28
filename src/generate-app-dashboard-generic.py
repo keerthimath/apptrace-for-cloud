@@ -19,6 +19,7 @@ from pathlib import Path
 
 import app_links
 import app_map
+import graph_export
 import audit_diff
 import app_tags
 from dashboard_ui import (record_settings, settings_for_audit, GROUP_OPTIONS, app_configured, app_selection, audit_meta, find_latest_audit, load_config, names,
@@ -314,7 +315,8 @@ def generate_app_dashboard(audit_dir, config):
     notices = access_gaps(databricks_gaps(audit_dir), settings_gap(audit_dir, resources))
     nodes, graph_edges = app_map.build_graph(audit_dir, resources, edges, get_environment)
     app_map.add_cross_env_findings(resources, nodes, app_map.cross_env_links(nodes, graph_edges))
-    map_html, _ = app_map.generate_app_map(audit_dir, config, resources, edges, notices)
+    map_html, map_data = app_map.generate_app_map(audit_dir, config, resources, edges, notices)
+    graph = graph_export.build(map_data, n['subscription'], n['application'])
     linked = any(r['link'] != 'Name match only' for r in resources)
     return resource_dashboard(
         title=f"{n['application']} · {n['subscription']}",
@@ -341,7 +343,24 @@ def generate_app_dashboard(audit_dir, config):
                f"deployments point at it, or when the app's code references it.",
         empty_message='No resources match this application. Pick a different tag on the home page, '
                       'or set <code>application.tags</code> or <code>application.keywords</code> in config/config.json.',
-    ), resources, map_html
+    ), resources, map_html, graph
+
+
+APP_FILES = ['app-dashboard.html', 'app-map.html', *graph_export.EXPORT_FILES]
+
+
+def write_app_files(audit_dir, app_html, map_html, graph):
+    """The app dashboard, the app map and the graph exports, side by side in the audit folder."""
+    audit_dir = Path(audit_dir)
+    (audit_dir / 'app-dashboard.html').write_text(app_html)
+    (audit_dir / 'app-map.html').write_text(map_html)
+    for name, text in graph_export.render_all(graph).items():
+        (audit_dir / name).write_text(text, encoding='utf-8')
+
+
+def remove_app_files(audit_dir):
+    for name in APP_FILES:
+        (Path(audit_dir) / name).unlink(missing_ok=True)
 
 
 def main():
@@ -354,20 +373,19 @@ def main():
     record_settings(audit_dir, config)
     output_file = Path(audit_dir) / 'app-dashboard.html'
     if not app_configured(config):
-        output_file.unlink(missing_ok=True)
-        (Path(audit_dir) / 'app-map.html').unlink(missing_ok=True)
+        remove_app_files(audit_dir)
         print("No application selected (no application.tags, keywords or repositories); skipping the app dashboard.")
         return
     print("📊 Generating application dashboard")
     print(f"   Application: {names(config)['application']}")
     print(f"   Audit directory: {audit_dir}")
 
-    html_content, resources, map_html = generate_app_dashboard(audit_dir, config)
-    output_file.write_text(html_content)
-    (Path(audit_dir) / 'app-map.html').write_text(map_html)
+    html_content, resources, map_html, graph = generate_app_dashboard(audit_dir, config)
+    write_app_files(audit_dir, html_content, map_html, graph)
 
     print(f"\n✅ Application dashboard created: {output_file} ({len(resources)} resources)")
     print(f"   open {output_file}")
+    print(f"   App graph for other tools: {', '.join(graph_export.EXPORT_FILES)}")
 
 
 if __name__ == '__main__':
