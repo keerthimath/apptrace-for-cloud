@@ -20,6 +20,7 @@ from pathlib import Path
 import app_links
 import app_map
 import graph_export
+import dashboard_data as dd
 import audit_diff
 import app_tags
 from dashboard_ui import (record_settings, settings_for_audit, GROUP_OPTIONS, app_configured, app_selection, audit_meta, find_latest_audit, load_config, names,
@@ -346,7 +347,177 @@ def generate_app_dashboard(audit_dir, config):
     ), resources, map_html, graph
 
 
-APP_FILES = ['app-dashboard.html', 'app-map.html', *graph_export.EXPORT_FILES]
+
+# ---- Data for the web app (web/). Same facts as the HTML sections above, without HTML. ----
+
+def databricks_gap_text(audit_dir):
+    try:
+        workspaces = json.loads((Path(audit_dir) / '09-databricks' / 'workspace-components.json').read_text())
+    except (OSError, ValueError):
+        return None
+    failed = [w for w in workspaces if w.get('error')]
+    if not failed:
+        return None
+    reasons = sorted({workspace_error(w['error']) for w in failed})
+    billing = ('Serving endpoints and jobs billed in the last 30 days are still listed, from Azure billing tags (names '
+               'and cost only); idle ones, apps and settings are missing.'
+               if (Path(audit_dir) / '09-databricks' / 'billing-tags.json').exists() else
+               'Their serving endpoints, jobs and apps can\'t be matched to this app.')
+    return (f"Contents of {len(failed)} of {len(workspaces)} Databricks workspaces couldn't be read: "
+            f"{', '.join(w['workspaceName'] for w in failed)}. {' '.join(reasons)} {billing}")
+
+
+def settings_gap_text(audit_dir, resources):
+    if app_config_readable(audit_dir, resources):
+        return None
+    return ("The app settings of its web and function apps couldn't be read (your account needs "
+            "`Microsoft.Web/sites/config/list/action`, e.g. Website Contributor), so resources and outside "
+            "dependencies they point at may be missing.")
+
+
+def docs_data(audit_dir, app_cfg, resources):
+    """Confluence: what was scanned, what the docs added, the pages, and app resources no page mentions."""
+    if not (app_cfg.get('confluence') or {}).get('url'):
+        return None
+    try:
+        scan = json.loads((Path(audit_dir) / '12-docs' / 'confluence-scan.json').read_text())
+    except (OSError, ValueError):
+        return {'state': 'notScanned', 'message': "Confluence is set up but hasn't been scanned for this audit yet; "
+                                                  "it is scanned during the next audit."}
+    if scan.get('error'):
+        return {'state': 'error', 'message': f"Confluence wasn't scanned: {scan['error']}"}
+    problems = [f"space {x['key']}: {x['error']}" for x in scan.get('spaces') or [] if x.get('error')]
+    problems += [f"{x['ref'][:60]}: {x['error']}" for x in scan.get('listed') or [] if x.get('error')]
+    problems += [f"child pages of {x.get('title')}: {x['childError']}" for x in scan.get('listed') or [] if x.get('childError')]
+    search = scan.get('search') or {}
+    if search.get('error'):
+        problems.append(f"keyword search: {search['error']}")
+    if search.get('capped'):
+        problems.append(f"keyword search stopped at {search['pages']} pages")
+    many_spaces = len({pg.get('space') for pg in scan.get('pages') or []}) > 1
+    mine = {r['id'].lower() for r in resources if not r.get('external')}
+    mentions = {}
+    for ref in scan.get('references') or []:
+        if ref['resourceId'].lower() in mine:
+            mentions.setdefault(ref['pageId'], set()).add(ref['resourceId'].lower())
+    documented = set().union(*mentions.values()) if mentions else set()
+    secrets = [pg for pg in scan.get('pages') or [] if pg.get('secrets')]
+    undocumented = sorted((r for r in resources if r['id'].lower() in mine and r['id'].lower() not in documented
+                           and not r.get('parent')), key=lambda r: r['name'].lower())
+    counts = {}
+    for r in undocumented:
+        counts[r['name']] = counts.get(r['name'], 0) + 1
+    confirmed = [r for r in resources if any(e[0] == 'docs' for e in r.get('evidence') or []) and r.get('link') != 'Mentioned in app docs']
+    added = [r for r in resources if r.get('link') == 'Mentioned in app docs']
+    outside = [r for r in resources if r.get('external') and any(str(c[1]).startswith('Confluence') or 'Confluence:' in str(c[1])
+                                                                for c in r.get('config') or [])]
+    useful_pages = {x['pageId'] for x in (scan.get('references') or []) + (scan.get('unresolved') or [])}
+
+    def why_empty(pg):
+        chars, images = pg.get('textChars'), pg.get('images') or 0
+        if chars is not None and chars < 200:
+            return f"only images ({images}), which can't be read" if images else 'almost no text'
+        return 'no resource names or Azure hostnames' + (f'; {images} images not read' if images else '')
+
+    def page_row(pg):
+        n = len(mentions.get(pg['id'], ()))
+        bits = [pg.get('space') if many_spaces else '', f"updated {pg.get('updated') or '?'}",
+                '' if pg.get('aboutApp') else 'not about the app']
+        if pg.get('error'):
+            bits.append('not read: ' + pg['error'])
+        elif pg['id'] in useful_pages:
+            bits.append(f'{n} app resource{"" if n == 1 else "s"}' if n else 'outside references only')
+        else:
+            bits.append('nothing found: ' + why_empty(pg))
+        if pg.get('secrets'):
+            bits.append('secret-looking text: ' + ', '.join(pg['secrets']))
+        return {'title': pg.get('title', ''), 'url': pg.get('url'), 'detail': ' · '.join(b for b in bits if b)}
+
+    pages_sorted = sorted(scan.get('pages') or [], key=lambda pg: (pg['id'] not in useful_pages, not pg.get('aboutApp'),
+                                                                   pg.get('title', '').lower()))
+    return {'state': 'scanned', 'site': re.sub(r'^https?://', '', scan.get('site') or ''),
+            'scannedAt': (scan.get('scannedAt') or '')[:16], 'pageCount': len(scan.get('pages') or []),
+            'problems': problems,
+            'added': [{'count': n, 'label': label} for n, label in (
+                (len(confirmed), 'app resources confirmed'), (len(added), 'resources added by docs'),
+                (len(outside), 'outside dependencies'), (len(secrets), 'pages with secret-looking text')) if n],
+            'pages': [page_row(pg) for pg in pages_sorted[:60]],
+            'undocumented': ({'count': len(undocumented), 'of': len(mine),
+                              'names': [{'name': n, 'times': c} for n, c in list(counts.items())[:200]]}
+                             if documented else None)}
+
+
+def repos_data(app_cfg, scan, resources):
+    """Code repositories: what the code added, then one entry per repository."""
+    if not app_cfg.get('repositories') and not scan.get('repositories'):
+        return {'state': 'none', 'message': "Add the app's code repositories under Settings to link resources referenced in code."}
+    if not scan.get('repositories'):
+        return {'state': 'notScanned', 'message': "Repositories are set up but haven't been scanned yet; "
+                                                  "they are scanned during the next audit."}
+    confirmed = [r for r in resources if any(e[0] == 'code' for e in r.get('evidence') or []) and r.get('link') != 'Referenced in code']
+    added = [r for r in resources if r.get('link') == 'Referenced in code']
+    outside = [r for r in resources if r.get('external') and any(str(c[1]).startswith('Code:') or '; Code:' in str(c[1])
+                                                                for c in r.get('config') or [])]
+    secrets = scan.get('secrets') or []
+
+    def repo_row(r):
+        label = r['repo']
+        refs = [x for x in scan.get('references') or [] if x['repo'] == label]
+        unres = [x for x in scan.get('unresolved') or [] if x['repo'] == label]
+        files_with_secrets = sorted({x['path'] for x in secrets if x['repo'] == label})
+        if r.get('error'):
+            bits = ['not read: ' + r['error']]
+        else:
+            bits = [f"{r.get('files', 0)} files" + (f" in {', '.join(r['paths'])}" if r.get('paths') else '')
+                    + (f" at {r['commit']}" if r.get('commit') else '')]
+            n = len({x['resourceId'] for x in refs})
+            if n or unres:
+                bits.append(f'{n} resource{"" if n == 1 else "s"} referenced' + (f', {len({x["target"] for x in unres})} outside' if unres else ''))
+            elif not r.get('files'):
+                bits.append('nothing found: no files' + (' in those folders' if r.get('paths') else ''))
+            else:
+                bits.append('nothing found: no resource names or Azure hostnames')
+            if r.get('declaredTypes'):
+                bits.append('declares ' + ', '.join(f"{t.split('/')[-1]} ×{c}" for t, c in list(r['declaredTypes'].items())[:6]))
+            if files_with_secrets:
+                bits.append('secret-looking text in ' + ', '.join(files_with_secrets[:5])
+                            + (f' and {len(files_with_secrets) - 5} more' if len(files_with_secrets) > 5 else ''))
+        return {'repo': label, 'detail': ' · '.join(bits)}
+
+    return {'state': 'scanned',
+            'added': [{'count': n, 'label': label} for n, label in (
+                (len(confirmed), 'app resources confirmed'), (len(added), 'resources added by code'),
+                (len(outside), 'outside dependencies'),
+                (len({(x['repo'], x['path']) for x in secrets}), 'files with secret-looking text')) if n],
+            'repositories': [repo_row(r) for r in scan['repositories']]}
+
+
+def app_dashboard_data(audit_dir, config):
+    """The Application page and its app map as data for the web app. Returns (data, resources, graph)."""
+    keywords = [k for k in config.get('application', {}).get('keywords', []) if k]
+    sel = app_selection(config)
+    resources, scan, external, edges = app_resources(audit_dir, keywords, sel, app_tags.tag_keys(config))
+    changes = app_changes(audit_dir, resources)
+    record_membership(audit_dir, resources)
+    nodes, graph_edges = app_map.build_graph(audit_dir, resources, edges, get_environment)
+    app_map.add_cross_env_findings(resources, nodes, app_map.cross_env_links(nodes, graph_edges))
+    map_data = app_map.map_data(audit_dir, resources, edges)
+    n = names(config)
+    graph = graph_export.build(map_data, n['subscription'], n['application'])
+    linked = any(r['link'] != 'Name match only' for r in resources)
+    notices = [t for t in (databricks_gap_text(audit_dir), settings_gap_text(audit_dir, resources)) if t]
+    app_cfg = config.get('application', {})
+    data = dd.page('app', header=dd.header(config, n['application'], 'app'), audit=dd.audit_info(Path(audit_dir)),
+                   changes=dd.changes_data(changes), selection=dd.selection_data(sel, keywords), accessGaps=notices,
+                   docs=docs_data(audit_dir, app_cfg, resources), repos=repos_data(app_cfg, scan, resources),
+                   list=dd.resource_list(resources, default_group='link' if linked else 'env',
+                                         group_options=GROUP_OPTIONS + [('link', 'How linked')],
+                                         has_previous=bool(changes)),
+                   map=map_data)
+    return data, resources, graph
+
+APP_DATA = 'app-data.json'
+APP_FILES = ['app-dashboard.html', 'app-map.html', APP_DATA, *graph_export.EXPORT_FILES]
 
 
 def write_app_files(audit_dir, app_html, map_html, graph):
@@ -356,6 +527,12 @@ def write_app_files(audit_dir, app_html, map_html, graph):
     (audit_dir / 'app-map.html').write_text(map_html)
     for name, text in graph_export.render_all(graph).items():
         (audit_dir / name).write_text(text, encoding='utf-8')
+
+
+def write_app_data(audit_dir, config):
+    """The Application page's data for the web app (app-data.json)."""
+    data, _, _ = app_dashboard_data(audit_dir, config)
+    (Path(audit_dir) / APP_DATA).write_text(dd.dumps(data), encoding='utf-8')
 
 
 def remove_app_files(audit_dir):
@@ -382,6 +559,7 @@ def main():
 
     html_content, resources, map_html, graph = generate_app_dashboard(audit_dir, config)
     write_app_files(audit_dir, html_content, map_html, graph)
+    write_app_data(audit_dir, config)
 
     print(f"\n✅ Application dashboard created: {output_file} ({len(resources)} resources)")
     print(f"   open {output_file}")
