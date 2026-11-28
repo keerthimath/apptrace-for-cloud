@@ -85,6 +85,9 @@ function ThemeMenu() {
   );
 }
 
+const OFFLINE_WARNING = 'The offline copy is one HTML file with this subscription\'s whole inventory (every resource, its '
+  + 'settings, findings and tags). It opens without a password. Download it only to share with people who may see all of it.';
+
 interface Me { initials?: string; name?: string; email?: string; role?: string }
 
 function ProfileMenu() {
@@ -103,6 +106,11 @@ function ProfileMenu() {
         <div className="who"><b>{me.name || 'Signed in'}</b><span>{(me.role === 'owner' ? 'Owner · ' : '') + (me.email || '')}</span></div>
         <a role="menuitem" href="/readme">Read me</a>
         {me.role === 'owner' && <a role="menuitem" href="/">Settings and viewer access</a>}
+        {me.role === 'owner' && (
+          <a role="menuitem" href="/api/offline-copy" onClick={e => { if (!confirm(OFFLINE_WARNING)) e.preventDefault(); }}>
+            Download offline copy…
+          </a>
+        )}
         <a role="menuitem" href="/logout" className="signout">Sign out</a>
       </div>
     </div>

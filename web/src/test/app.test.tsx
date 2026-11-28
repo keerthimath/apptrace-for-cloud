@@ -107,3 +107,25 @@ it('redirects to sign-in when the session is gone', async () => {
   await act(async () => { render(<App />); });
   await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/login?next=%2Fui%2Fall'));
 });
+
+describe('Offline copy download', () => {
+  it('is offered to the owner only, behind a warning', async () => {
+    serve('owner'); at('/ui/all');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Account' }));
+    const item = screen.getByRole('menuitem', { name: /Download offline copy/ });
+    expect(item.getAttribute('href')).toBe('/api/offline-copy');
+    const confirmSpy = vi.fn(() => false); vi.stubGlobal('confirm', confirmSpy);
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    item.dispatchEvent(click);
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringMatching(/whole inventory/));
+    expect(click.defaultPrevented).toBe(true);  // cancelled: nothing is downloaded
+  });
+
+  it('is not offered to viewers', async () => {
+    serve('viewer'); at('/ui/all');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Account' }));
+    expect(screen.queryByRole('menuitem', { name: /Download offline copy/ })).toBeNull();
+  });
+});
