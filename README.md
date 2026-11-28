@@ -12,7 +12,7 @@ Today it audits **Microsoft Azure** subscriptions.
 AppTrace reads a subscription with your own `az login`, checks every resource's settings, adds Defender for
 Cloud and Azure Policy findings, and then reconstructs an application from evidence: its tags, the app settings
 and identities of its web apps, network links, deployments, code repositories and Confluence pages. The result is
-a set of static dashboards and an app map, served by a small local web server with sign-in.
+a set of dashboards and an app map (a small React web app) served by a local web server with sign-in.
 
 Everything runs on your machine. Nothing is sent anywhere except the read-only calls to Azure (and, if you
 configure them, Azure DevOps, git and Confluence). Secret values are never written to disk.
@@ -55,6 +55,7 @@ configure them, Azure DevOps, git and Confluence). Secret values are never writt
 
 - macOS or Linux (Windows through WSL), with `bash`, `git` and [`jq`](https://jqlang.github.io/jq/)
 - Python **3.12** or newer
+- Node.js 22 or newer **only to build the web app from source**; the release archive has it built
 - [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), signed in with `az login`
 - **Reader** on the subscription. More access unlocks more:
 
@@ -70,15 +71,24 @@ Missing access never stops an audit: the dashboards show it as an "access gaps" 
 
 ## Quick start
 
+Download `apptrace-for-cloud-<version>.tar.gz` from the [latest release](https://github.com/keerthimath/apptrace-for-cloud/releases/latest)
+(it includes the built web app), then:
+
 ```bash
-git clone https://github.com/keerthimath/apptrace-for-cloud.git
-cd apptrace-for-cloud
+tar -xzf apptrace-for-cloud-*.tar.gz && cd apptrace-for-cloud-*/
 python3 -m venv .venv && source .venv/bin/activate
 python -m pip install -r requirements.txt
 
 az login
 python src/admin.py set-password          # the owner password for the web pages
 ./start-dashboard.sh                      # http://localhost:8000
+```
+
+From a git clone instead, build the web app once (and after pulling changes to `web/`):
+
+```bash
+git clone https://github.com/keerthimath/apptrace-for-cloud.git && cd apptrace-for-cloud
+(cd web && npm ci && npm run build)       # writes web/dist and web/dist-offline
 ```
 
 Sign in, pick a subscription under **Settings**, choose the app (optional) and **Save and run audit**. The audit
@@ -88,10 +98,23 @@ From the command line instead:
 
 ```bash
 cp config/config.example.json config/config.json   # set subscription.name and, optionally, the application
-bash scripts/audit-resources.sh                     # writes data/audit-YYYYMMDD_HHMMSS/ and its dashboards
+bash scripts/audit-resources.sh                     # writes data/audit-YYYYMMDD_HHMMSS/ and its dashboard data
 ```
 
-The generated pages are self-contained HTML in the audit folder, so they also open straight from disk.
+The dashboards are at `/ui/all`, `/ui/app` and `/ui/map`. They read the audit's data from the server, which checks
+the sign-in and what each viewer may do.
+
+### Offline copy
+
+The owner can turn an audit into **one HTML file** that opens straight from disk, with no server: account menu →
+**Download offline copy**, or
+
+```bash
+python src/offline_copy.py data/audit-<time>        # writes apptrace-<subscription>-<date>.html
+```
+
+The file holds the subscription's **whole inventory** and has no sign-in in front of it: give it only to people who
+may see all of it.
 
 ### Running the server on a network
 
@@ -162,9 +185,10 @@ are saved, never code or page text. Secret-looking text is reported by kind and 
 
 ## Sharing with viewers
 
-The owner shares a subscription from the account menu (**Viewer access**). Each shared subscription gets its own
-generated password, shown once and listed as *subscription (app) – ••••last4* with a Revoke button. Viewers see
-that subscription's dashboards and app map only: no settings, no exports, no printing.
+The owner shares a subscription from the account menu on the Home page (**Viewer access**). Each shared
+subscription gets its own generated password, shown once and listed as *subscription (app) – ••••last4* with a
+Revoke button. Viewers see that subscription's dashboards and app map only: no settings, no exports (CSV, PDF, PNG,
+app graph, offline copy). The server refuses the downloads; what is on screen can of course still be read.
 
 ```bash
 python src/admin.py set-password        # change the owner password
@@ -189,7 +213,14 @@ python src/generate-app-dashboard-generic.py data/audit-<time>
 ```bash
 python -m pip install -r requirements-dev.txt
 python -m pytest
+
+cd web && npm ci
+npm test                  # Vitest
+npm run dev               # the web app with hot reload at http://localhost:5173/ui/, using the server on :8000 for data
+npm run build             # type check, web/dist (served at /ui/) and web/dist-offline (the offline copy's template)
 ```
+
+After changing the dashboard data's shape, regenerate the web tests' data with `python tests/make_web_fixtures.py`.
 
 The tests run on a fictional audit (`tests/fixtures/contoso.py`) and never touch Azure, the network or your
 credential store. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains the design and
@@ -203,4 +234,4 @@ privately.
 
 ## License
 
-[Apache-2.0](LICENSE). Bundled third-party code is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[Apache-2.0](LICENSE). Third-party code bundled into the web app is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

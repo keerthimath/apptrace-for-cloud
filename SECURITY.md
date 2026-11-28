@@ -28,7 +28,7 @@ folder and `config/server.json` as sensitive: they describe your cloud environme
 
 | What | Where | How |
 |---|---|---|
-| Audit results | `data/audit-*/` | JSON and generated HTML. **App setting values are never saved**: only setting names and the resources they point at. Keys, passwords and connection strings are removed from Resource Graph and child-resource properties; child types that hold secrets (keys, secrets, credentials, named values) are never listed. |
+| Audit results | `data/audit-*/` | JSON (the collected data and the dashboard data). **App setting values are never saved**: only setting names and the resources they point at. Keys, passwords and connection strings are removed from Resource Graph and child-resource properties; child types that hold secrets (keys, secrets, credentials, named values) are never listed. |
 | Code scans | `data/audit-*/11-repos/` | File paths, line numbers and what matched. Never the code. Shallow clones are kept in `data/repos/`. |
 | Confluence scans | `data/audit-*/12-docs/`, `data/confluence-cache.json` | Page titles, links, dates and what each page mentions. Never page text, never editor names. |
 | Secret-looking text | the two scans above | Only the kind (e.g. "storage account key") and where it was found. Never the value. |
@@ -44,11 +44,20 @@ folder and `config/server.json` as sensitive: they describe your cloud environme
 - **Plain HTTP unless you pass `--cert` and `--key`.** Over plain HTTP on a shared network, passwords and session
   cookies can be read by others on that network. Use HTTPS, or keep it on localhost.
 - Every page and API needs a sign-in. The owner can change settings and run audits; a viewer sees one shared
-  subscription, with exports and printing disabled. Changing a password ends the sessions made with the old one.
+  subscription. The server refuses viewers every export download (app graph, offline copy) and tells the web app to
+  hide CSV, PDF and PNG exports. A viewer can still read, and so copy, whatever is on screen. Changing a password ends the sessions made with the old one.
   After 5 wrong passwords a client is blocked for 15 minutes.
 - Saving settings asks for the owner password again; audits run as the server's own `az login`, so anyone with
   the owner password can read what that account can read.
-- Pages load nothing from third parties: Cytoscape.js (for the app map) is bundled and embedded in the page.
+- Scripts are bundled with the web app (React, Cytoscape.js; see THIRD_PARTY_NOTICES.md); the pages load nothing
+  else from third parties except fonts from Google Fonts.
+
+### Offline copies
+
+- The owner can download an **offline copy**: one HTML file with an audit's whole dashboard data (every resource,
+  its settings references, findings and tags) that opens without a server and **without a password**. It is offered
+  only to the owner, after a warning, and the page itself says what it holds. Treat it like the audit folder: share
+  it only with people who may see the whole subscription.
 
 ### Known limits
 

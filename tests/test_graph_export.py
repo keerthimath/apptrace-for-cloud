@@ -10,8 +10,7 @@ NS = {'g': 'http://graphml.graphdrawing.org/xmlns'}
 
 
 def _graph(audit, config, app_gen):
-    *_, graph = app_gen.generate_app_dashboard(audit, config)
-    return graph
+    return app_gen.app_dashboard_data(audit, config)[2]
 
 
 def test_json_holds_resources_links_and_why(audit, config, app_gen):
@@ -53,22 +52,18 @@ def test_mermaid_groups_by_environment_and_escapes_labels():
 
 
 def test_files_are_written_and_removed(audit, config, app_gen):
-    app_html, _, map_html, graph = app_gen.generate_app_dashboard(audit, config)
-    app_gen.write_app_files(audit, app_html, map_html, graph)
+    app_gen.write_app_files(audit, config)
     assert all((audit / name).exists() for name in graph_export.EXPORT_FILES)
-    assert 'href="app-graph.json"' in map_html
     app_gen.remove_app_files(audit)
     assert not any((audit / name).exists() for name in app_gen.APP_FILES)
 
 
 def test_only_the_owner_downloads_the_graph(web, server_file, audit, config, app_gen):  # noqa: F811
-    app_html, _, map_html, graph = app_gen.generate_app_dashboard(audit, config)
-    app_gen.write_app_files(audit, app_html, map_html, graph)
+    app_gen.write_app_files(audit, config)
     owner = sign_in(web, 'owner-pass-123')
-    r = owner.get('/dashboards/app-graph.json')
+    r = owner.get('/api/graph/app-graph.json')
     assert r.status_code == 200 and 'attachment' in r.headers['Content-Disposition']
     assert json.loads(r.get_data(as_text=True))['format'] == 'apptrace-app-graph'
+    assert owner.get('/dashboards/app-graph.json').headers['Location'].endswith('/api/graph/app-graph.json')  # old link
     _, password = server_file.add_share('Contoso Prod')
-    viewer = sign_in(web, password)
-    assert viewer.get('/dashboards/app-graph.json').status_code == 404  # viewers get no exports
-    assert '#graphExport' in viewer.get('/dashboards/app-map.html').get_data(as_text=True)  # and no links to them
+    assert sign_in(web, password).get('/api/graph/app-graph.json').status_code == 404  # viewers get no exports

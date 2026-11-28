@@ -62,7 +62,7 @@ def test_data_api_needs_sign_in_and_tells_the_role(web, server_file, audit, conf
     owner = sign_in(web, 'owner-pass-123')
     data = owner.get('/api/data/all').get_json()
     assert data['kind'] == 'all' and data['viewer'] == {'role': 'owner', 'exports': True}
-    assert owner.get('/api/data/app').status_code == 404  # not generated yet
+    assert owner.get('/api/data/app').get_json()['kind'] == 'app'  # built on first request
     assert owner.get('/api/data/nope').status_code == 404
     _, password = server_file.add_share('Contoso Prod')
     assert sign_in(web, password).get('/api/data/all').get_json()['viewer'] == {'role': 'viewer', 'exports': False}
@@ -89,9 +89,23 @@ def test_web_app_not_built_says_how(web, tmp_path, monkeypatch):  # noqa: F811
 
 
 def test_graph_api_is_owner_only(web, server_file, audit, config, app_gen):  # noqa: F811
-    app_html, _, map_html, graph = app_gen.generate_app_dashboard(audit, config)
-    app_gen.write_app_files(audit, app_html, map_html, graph)
+    app_gen.write_app_files(audit, config)
     assert sign_in(web, 'owner-pass-123').get('/api/graph/app-graph.mmd').status_code == 200
     _, password = server_file.add_share('Contoso Prod')
     assert sign_in(web, password).get('/api/graph/app-graph.mmd').status_code == 404
     assert sign_in(web, 'owner-pass-123').get('/api/graph/settings-used.json').status_code == 404
+
+
+def test_old_page_urls_redirect(web):  # noqa: F811
+    owner = sign_in(web, 'owner-pass-123')
+    for old, new in (('dashboard.html', '/ui/all'), ('app-dashboard.html', '/ui/app'), ('app-map.html', '/ui/map')):
+        r = owner.get(f'/dashboards/{old}')
+        assert r.status_code == 301 and r.headers['Location'].endswith(new)
+    assert owner.get('/dashboards/settings-used.json').status_code == 404
+
+
+def test_audit_from_an_older_version_gets_its_data_built(web, audit):  # noqa: F811
+    (audit / 'dashboard-data.json').unlink()  # as left by 0.1: HTML pages only
+    (audit / 'dashboard.html').write_text('old page')
+    data = sign_in(web, 'owner-pass-123').get('/api/data/all').get_json()
+    assert data['kind'] == 'all' and (audit / 'dashboard-data.json').exists()

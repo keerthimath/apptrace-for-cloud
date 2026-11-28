@@ -34,18 +34,20 @@ def test_outside_dependencies_are_listed(audit, config, app_gen):
     assert 'vnet-hub' in targets  # VNet peering into another subscription
 
 
-def test_dashboards_and_map_render(audit, config, app_gen):
+def test_dashboard_files_are_written(audit, config, app_gen):
     all_gen = load_script('generate-dashboard-generic.py')
-    page, resources = all_gen.generate_dashboard_html(audit, config)
-    assert '<html' in page.lower() and len(resources) == len(contoso.resources()) + len(contoso.children())
-    app_page, app_records, map_page, _ = app_gen.generate_app_dashboard(audit, config)
-    assert 'Orders' in app_page and 'id="map-data"' in map_page
-    assert '<script src=' not in map_page  # Cytoscape is embedded: the map loads nothing from a third party
+    (audit / 'dashboard.html').write_text('old page')  # from a version before 0.2
+    resources = all_gen.write_dashboard_data(audit, config)
+    assert len(resources) == len(contoso.resources()) + len(contoso.children())
+    assert (audit / 'dashboard-data.json').exists() and not (audit / 'dashboard.html').exists()
+    app_records = app_gen.write_app_files(audit, config)
+    assert {'orders-api-prod', 'kv-orders-prod'} <= {r['name'] for r in app_records}
+    assert json.loads((audit / 'app-data.json').read_text())['map']['nodes']
 
 
 def test_cross_environment_link_is_flagged(audit, config, app_gen):
-    _, records, map_page, _ = app_gen.generate_app_dashboard(audit, config)
-    data = json.loads(map_page.split('id="map-data">')[1].split('</script>')[0].replace('<\\/', '</'))
+    page, records, _ = app_gen.app_dashboard_data(audit, config)
+    data = page['map']
     pairs = {(data['nodes'][c['from']]['name'], data['nodes'][c['to']]['name']) for c in data['cross']}
     assert ('orders-api-dev', 'apim-orders-prod') in pairs  # the dev app calls the production API
     dev = next(r for r in records if r['name'] == 'orders-api-dev')
@@ -56,8 +58,8 @@ def test_changes_since_last_audit(tmp_path, config, app_gen):
     contoso.build(tmp_path, 'audit-20260101_100000')
     extra = contoso._res('rg-orders-prod', 'Microsoft.Storage/storageAccounts', 'stordersarchive', kind='StorageV2')
     later = contoso.build(tmp_path, 'audit-20260108_100000', extra_resources=[extra], weak_tls=True)
-    app_gen.generate_app_dashboard(tmp_path / 'audit-20260101_100000', config)  # records the first audit's app
-    _, records, _, _ = app_gen.generate_app_dashboard(later, config)
+    app_gen.app_dashboard_data(tmp_path / 'audit-20260101_100000', config)  # records the first audit's app
+    _, records, _ = app_gen.app_dashboard_data(later, config)
     archive = next(r for r in records if r['name'] == 'stordersarchive')
     assert archive.get('isNew')
     prod = next(r for r in records if r['name'] == 'stordersprod')
@@ -86,8 +88,7 @@ def test_child_resources_join_the_app_and_link_what_they_point_at(audit, config,
 
 
 def test_many_children_are_summed_up_on_the_map(audit, config, app_gen):
-    _, _, map_page, _ = app_gen.generate_app_dashboard(audit, config)
-    data = json.loads(map_page.split('id="map-data">')[1].split('</script>')[0].replace('<\\/', '</'))
+    data = app_gen.app_dashboard_data(audit, config)[0]['map']
     names = {n['name'] for n in data['nodes'].values()}
     assert 'chat' in names and 'copy-orders-0' not in names  # 10 pipelines are more than the map draws one by one
     adf = next(n for n in data['nodes'].values() if n['name'] == 'adf-orders-prod')

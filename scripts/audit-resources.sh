@@ -278,7 +278,7 @@ fi
 # DASHBOARDS
 # ============================================================================
 log_message ""
-log_message "Generating dashboards..."
+log_message "Building dashboard data..."
 python3 "${ROOT_DIR}/src/generate-dashboard-generic.py" "$OUTPUT_DIR" || exit 1
 python3 "${ROOT_DIR}/src/generate-app-dashboard-generic.py" "$OUTPUT_DIR" || exit 1
 rm -f "${OUTPUT_DIR}/.in-progress"
@@ -315,4 +315,5 @@ tree -L 2 "$OUTPUT_DIR" 2>/dev/null || find "$OUTPUT_DIR" -type d | sort | sed '
 echo ""
 echo "📋 Summary Report: $SUMMARY_FILE"
 echo ""
-echo "✨ To view results: cd $OUTPUT_DIR && ls -la"
+echo "✨ To view the dashboards: ./start-dashboard.sh, then open http://localhost:8000/ui/all"
+echo "   Offline copy (one HTML file, holds the whole inventory): python3 src/offline_copy.py \"$OUTPUT_DIR\""

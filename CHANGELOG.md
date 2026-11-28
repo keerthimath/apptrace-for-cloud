@@ -1,7 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (unreleased)
 
+- **Dashboards are a React web app** (`web/`: Vite, React, TypeScript) served by the server at `/ui/all`,
+  `/ui/app` and `/ui/map`, with the same look and features: summary, findings, filters, grouping, detail panels,
+  CSV and PDF export, changes since the last audit, Confluence and repository results, and the app map (Cytoscape.js,
+  loaded only on the map page). A subscription picker sits in the top bar.
+- **Generators write data, not HTML**: `dashboard-data.json` and `app-data.json` in each audit folder, served at
+  `/api/data/all` and `/api/data/app`. Audits made by 0.1 get their data built on first view; old
+  `/dashboards/*.html` links redirect.
+- **Viewer rules are enforced by the server**: exports (app graph, offline copy) are refused to viewers, and the web
+  app hides CSV, PDF and PNG for them. In 0.1 the whole data sat in the page source.
+- **Offline copy** for the owner: one HTML file with an audit's data that opens without a server (account menu, or
+  `python src/offline_copy.py`), behind a warning that it holds the whole inventory.
+- **Releases include the built web app** (`apptrace-for-cloud-<version>.tar.gz`), so running AppTrace needs no Node;
+  building from a clone needs Node.js 22+. CI builds and tests the web app.
 - **App graph export**: `app-graph.json`, `app-graph.graphml` and `app-graph.mmd` (Mermaid) next to the app map, with
   each resource's evidence and cross-environment links marked. The owner downloads them from the app map; viewers
   don't (like the other exports).
