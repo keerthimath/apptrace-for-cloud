@@ -1,0 +1,51 @@
+name: Release
+
+# On a version tag (v*): build the web app and attach a ready-to-run archive to the GitHub release, so users
+# don't need Node. The archive is the tagged source plus web/dist and web/dist-offline.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)build the archive for
+        required: true
+
+permissions:
+  contents: write  # upload the release asset
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the web app
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+      - name: Make the archive
+        run: |
+          name="apptrace-for-cloud-${TAG#v}"
+          git archive --format=tar --prefix="$name/" HEAD > "$name.tar"
+          mkdir -p "stage/$name/web"
+          cp -R web/dist web/dist-offline "stage/$name/web/"
+          tar -rf "$name.tar" -C stage "$name/web/dist" "$name/web/dist-offline"
+          gzip -9 "$name.tar"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
+      - name: Attach to the release
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "AppTrace for Cloud ${TAG#v}" --notes "See [CHANGELOG.md](CHANGELOG.md)."
+          gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --clobber
