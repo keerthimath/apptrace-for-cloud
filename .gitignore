@@ -63,3 +63,7 @@ resources.csv
 quick-audit-*/
 audit-*/
 notes/
+
+# Web app (web/): dependencies and build output
+web/node_modules/
+web/dist/

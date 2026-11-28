@@ -66,3 +66,32 @@ def test_data_api_needs_sign_in_and_tells_the_role(web, server_file, audit, conf
     assert owner.get('/api/data/nope').status_code == 404
     _, password = server_file.add_share('Contoso Prod')
     assert sign_in(web, password).get('/api/data/all').get_json()['viewer'] == {'role': 'viewer', 'exports': False}
+
+
+def test_web_app_is_served_to_signed_in_users(web, tmp_path, monkeypatch):  # noqa: F811
+    dist = tmp_path / 'dist'
+    (dist / 'assets').mkdir(parents=True)
+    (dist / 'index.html').write_text('<div id="root"></div>')
+    (dist / 'assets' / 'app.js').write_text('console.log(1)')
+    monkeypatch.setattr(web, 'WEB_DIST', dist)
+    assert web.app.test_client().get('/ui/all').status_code == 302  # sign-in first
+    owner = sign_in(web, 'owner-pass-123')
+    for path in ('/ui/', '/ui/all', '/ui/map'):
+        assert b'id="root"' in owner.get(path).data  # every page route gets the app
+    assert owner.get('/ui/assets/app.js').data == b'console.log(1)'
+    assert owner.get('/ui/assets/../../server.json').status_code == 404
+
+
+def test_web_app_not_built_says_how(web, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(web, 'WEB_DIST', tmp_path / 'missing')
+    r = sign_in(web, 'owner-pass-123').get('/ui/all')
+    assert r.status_code == 503 and b'npm run build' in r.data
+
+
+def test_graph_api_is_owner_only(web, server_file, audit, config, app_gen):  # noqa: F811
+    app_html, _, map_html, graph = app_gen.generate_app_dashboard(audit, config)
+    app_gen.write_app_files(audit, app_html, map_html, graph)
+    assert sign_in(web, 'owner-pass-123').get('/api/graph/app-graph.mmd').status_code == 200
+    _, password = server_file.add_share('Contoso Prod')
+    assert sign_in(web, password).get('/api/graph/app-graph.mmd').status_code == 404
+    assert sign_in(web, 'owner-pass-123').get('/api/graph/settings-used.json').status_code == 404
