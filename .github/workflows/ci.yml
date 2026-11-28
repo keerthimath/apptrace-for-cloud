@@ -30,6 +30,23 @@ jobs:
       - name: Shell scripts parse
         run: for f in scripts/*.sh *.sh; do bash -n "$f"; done
 
+  web:
+    name: Web app (tests, type check, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build  # type check, the served app (dist/) and the offline template (dist-offline/)
+
   secrets:
     name: Secret scan (full history)
     runs-on: ubuntu-latest
