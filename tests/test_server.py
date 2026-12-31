@@ -76,3 +76,18 @@ def test_changing_the_owner_password_ends_sessions(web, server_file):
     assert o.get('/').status_code == 200
     server_file.set_password('a-new-password-456')
     assert o.get('/').status_code == 302
+
+
+def test_tags_of_a_subscription_are_read_live(web, monkeypatch):
+    from tests.fixtures.contoso_arm import SUB, FakeOpener, FakeTokens
+    access = {}
+    monkeypatch.setattr(web, 'CliTokens', lambda sub: FakeTokens())
+    monkeypatch.setattr(web, 'AzureClient', lambda tokens: web.collect_inventory.AzureClient(tokens, SUB, FakeOpener(**access)))
+    owner = sign_in(web, 'owner-pass-123')
+    ask = {'password': 'owner-pass-123', 'subscription': 'Contoso Prod'}
+    assert owner.post('/api/tags', json={**ask, 'password': 'wrong'}).status_code == 403
+    answer = owner.post('/api/tags', json=ask)
+    assert answer.status_code == 200 and 'retail' in answer.get_data(as_text=True)
+    access['denied'] = ['/resources']
+    refused = owner.post('/api/tags', json={**ask, 'subscription': 'Another'})
+    assert refused.status_code == 502 and 'permission denied' in refused.get_json()['message']

@@ -37,9 +37,6 @@ Add --posture-only to refresh just Resource Graph, Defender and Policy for an ex
 
 import json
 import re
-import subprocess
-import threading
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -49,11 +46,10 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from azure_client import AzureClient, AzureError, CliTokens, flatten, with_group
 from azure_refs import NameMatcher, ikey_hash, sanitize_settings, scrub_secrets
 
 WORKERS = 8
-DENIED_RE = re.compile(r"perform action '([^']+)'")
-_last = threading.local()
 
 # Resource types whose diagnostic settings are collected (one call per resource).
 DIAGNOSTIC_TYPES = {
@@ -64,34 +60,13 @@ DIAGNOSTIC_TYPES = {
 }
 
 
-def last_denied_action():
-    """The permission the last failed az call in this thread was refused, if any."""
-    return getattr(_last, 'denied', None)
-
-
-def az(*args, quiet=False):
-    """Run an az command and return parsed JSON, or None if it fails. quiet: don't print a failure (for probes,
-    where a refusal is an expected answer); it is still kept in _last.error."""
-    _last.denied = _last.error = None
+def attempt(call, *args, what=None, **kwargs):
+    """The result of a call to Azure, or None if it fails. what: names it in the message printed about a failure."""
     try:
-        result = subprocess.run(['az', *args, '--output', 'json'], capture_output=True, text=True, timeout=300)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        print(f'   ! az {" ".join(args[:3])}: {e}', file=sys.stderr)
-        return None
-    if result.returncode != 0:
-        err = _last.error = ' '.join(result.stderr.split()) or 'failed'
-        denied = DENIED_RE.search(err)
-        if quiet:
-            pass
-        elif denied:
-            _last.denied = denied.group(1)
-            print(f'   ! az {" ".join(args[:4])}: permission denied, needs {denied.group(1)}', file=sys.stderr)
-        else:
-            print(f'   ! az {" ".join(args[:4])}: {err}', file=sys.stderr)
-        return None
-    try:
-        return json.loads(result.stdout or 'null')
-    except ValueError:
+        return call(*args, **kwargs)
+    except AzureError as e:
+        if what:
+            print(f'   ! {what}: {e}', file=sys.stderr)
         return None
 
 
@@ -114,24 +89,30 @@ def pmap(fn, items):
         return list(pool.map(fn, items))
 
 
-def collect_app_config(audit, resources):
+def collect_app_config(client, audit, resources):
     sites = [r for r in resources if r.get('type', '').lower() == 'microsoft.web/sites']
     matcher = NameMatcher(r['name'] for r in resources)
     print(f'Collecting app settings for {len(sites)} web and function apps (values are not saved)...')
 
+    def config_list(site, kind, denied):
+        """App settings or connection strings as {name: value}, or None if they can't be read."""
+        try:
+            return (client.post(f"{site['id']}/config/{kind}/list", '2023-12-01') or {}).get('properties') or {}
+        except AzureError as e:
+            print(f"   ! {site['name']} {kind}: {e}", file=sys.stderr)
+            if e.denied:
+                denied.add(e.denied)
+            return None
+
     def one(site):
-        rg, name = site['resourceGroup'], site['name']
-        settings = az('webapp', 'config', 'appsettings', 'list', '-g', rg, '-n', name)
-        settings_denied = last_denied_action()
-        conns = az('webapp', 'config', 'connection-string', 'list', '-g', rg, '-n', name)
-        conns_denied = last_denied_action()
-        if isinstance(conns, dict):  # older CLI versions return a dict keyed by name
-            conns = [{'name': k, **(v if isinstance(v, dict) else {'value': v})} for k, v in conns.items()]
-        for c in conns or []:
-            if isinstance(c.get('value'), dict):
-                c['type'] = c['value'].get('type', c.get('type'))
-                c['value'] = c['value'].get('value')
-        cfg = az('webapp', 'config', 'show', '-g', rg, '-n', name) or {}
+        name, denied = site['name'], set()
+        settings = config_list(site, 'appsettings', denied)
+        if settings is not None:
+            settings = [{'name': k, 'value': v} for k, v in settings.items()]
+        conns = config_list(site, 'connectionstrings', denied)
+        if conns is not None:
+            conns = [{'name': k, 'value': (v or {}).get('value'), 'type': (v or {}).get('type')} for k, v in conns.items()]
+        cfg = flatten(attempt(client.get, f"{site['id']}/config/web", '2023-12-01', what=f'{name} configuration') or {})
         return {
             'id': site['id'],
             'name': name,
@@ -142,7 +123,7 @@ def collect_app_config(audit, resources):
                 'minTlsVersion', 'http20Enabled', 'vnetName', 'vnetRouteAllEnabled', 'publicNetworkAccess',
                 'healthCheckPath', 'numberOfWorkers', 'remoteDebuggingEnabled')},
             'allowedInbound': len(cfg.get('ipSecurityRestrictions') or []),
-            'deniedActions': sorted({a for a in (settings_denied, conns_denied) if a}),
+            'deniedActions': sorted(denied),
         }
 
     save(audit / '02-compute' / 'app-config.json', pmap(one, sites))
@@ -159,94 +140,75 @@ def scrub(value):
     return clean
 
 
-def graph_query(query, subscription):
-    """Run a Resource Graph query, following skip tokens. Returns rows or None if unavailable."""
-    rows, skip = [], None
-    for _ in range(100):
-        args = ['graph', 'query', '-q', query, '--subscriptions', subscription, '--first', '1000']
-        if skip:
-            args += ['--skip-token', skip]
-        res = az(*args)
-        if res is None:
-            return None if not rows else rows
-        rows += res.get('data', [])
-        skip = res.get('skip_token') or res.get('$skipToken')
-        if not skip:
-            break
-    return rows
-
-
-def current_subscription():
-    sub = az('account', 'show', '--query', '{id:id, name:name}')
-    return sub or {}
-
-
-def collect_subscriptions(audit):
+def collect_subscriptions(client, audit):
     """Names of the subscriptions this account can see, to label references to other subscriptions."""
-    subs = az('account', 'list', '--all', '--query', '[].{id:id, name:name}')
+    subs = attempt(client.list, '/subscriptions', '2022-12-01', what='subscriptions')
     if subs is not None:
-        save(audit / '01-overview' / 'subscriptions.json', subs)
+        save(audit / '01-overview' / 'subscriptions.json',
+             [{'id': s.get('subscriptionId'), 'name': s.get('displayName')} for s in subs])
 
 
-GRAPH_RESOURCES = None  # filled by collect_resource_graph, used by the per-type collectors below
-
-
-def collect_resource_graph(audit, subscription):
-    global GRAPH_RESOURCES
+def collect_resource_graph(client, audit):
+    """Every resource with its properties, as {lowercase ID: record}, or None when Resource Graph isn't available."""
     print('Collecting all resources with their properties from Azure Resource Graph...')
-    rows = graph_query('Resources | project id, name, type, kind, location, resourceGroup, sku, tags, identity, '
-                       'managedBy, properties', subscription)
+    rows = attempt(client.graph, 'Resources | project id, name, type, kind, location, resourceGroup, sku, tags, identity, '
+                                 'managedBy, properties', what='Resource Graph (falling back to one call per resource)')
     if rows is None:
-        print('   ! Resource Graph not available; falling back to per-resource calls', file=sys.stderr)
-        return
-    GRAPH_RESOURCES = {r['id'].lower(): scrub(r) for r in rows if r.get('id')}
-    save(audit / '01-overview' / 'resource-graph.json', list(GRAPH_RESOURCES.values()))
-    print(f'   {len(rows)} resources')
-
-
-def from_graph(rtype):
-    """Graph records of one type, or None when Resource Graph wasn't available."""
-    if GRAPH_RESOURCES is None:
         return None
-    return [r for r in GRAPH_RESOURCES.values() if r.get('type', '').lower() == rtype]
+    graph = {r['id'].lower(): scrub(r) for r in rows if r.get('id')}
+    save(audit / '01-overview' / 'resource-graph.json', list(graph.values()))
+    print(f'   {len(rows)} resources')
+    return graph
 
 
-def collect_defender(audit, subscription):
+def of_type(graph, rtype):
+    """Resource Graph records of one type, or None when Resource Graph wasn't available."""
+    if graph is None:
+        return None
+    return [r for r in graph.values() if r.get('type', '').lower() == rtype]
+
+
+def collect_defender(client, audit):
     print('Collecting Defender for Cloud secure score and recommendations...')
-    score = graph_query("securityresources | where type == 'microsoft.security/securescores' "
-                        "| project name, score = properties.score", subscription) or []
-    assessments = graph_query(
+    score = attempt(client.graph, "securityresources | where type == 'microsoft.security/securescores' "
+                        "| project name, score = properties.score") or []
+    assessments = attempt(
+        client.graph,
         "securityresources | where type == 'microsoft.security/assessments' "
         "| where properties.status.code == 'Unhealthy' "
         "| project resourceId = tolower(tostring(properties.resourceDetails.Id)), "
         "name = tostring(properties.displayName), severity = tostring(properties.metadata.severity), "
         "category = tostring(properties.metadata.categories[0]), cause = tostring(properties.status.cause), "
-        "link = tostring(properties.links.azurePortal)", subscription)
+        "link = tostring(properties.links.azurePortal)", what='Defender data')
     if assessments is None:
-        print('   ! Defender data not available', file=sys.stderr)
         return
     main = next((s['score'] for s in score if s.get('name') == 'ascScore'), score[0]['score'] if score else None)
     save(audit / '07-monitoring' / 'defender.json', {'secureScore': main, 'assessments': assessments})
     print(f"   secure score {round((main or {}).get('percentage', 0) * 100)}%, {len(assessments)} unhealthy recommendations")
 
 
-def collect_policy(audit, subscription):
+def policy_states(client):
+    """Non-compliant policy states (the newest 5,000)."""
+    data = client.post(f'/subscriptions/{client.subscription_id}/providers/Microsoft.PolicyInsights/policyStates/latest/queryResults',
+                       '2019-10-01', **{'$top': '5000', '$filter': "complianceState eq 'NonCompliant'"}) or {}
+    return [{'resourceId': s.get('resourceId'), 'definitionId': s.get('policyDefinitionId'),
+             'assignment': s.get('policyAssignmentName'), 'assignmentId': s.get('policyAssignmentId'),
+             'setDefinitionId': s.get('policySetDefinitionId'), 'effect': s.get('policyDefinitionAction')}
+            for s in data.get('value') or []]
+
+
+def collect_policy(client, audit):
     print('Collecting Azure Policy non-compliant resources...')
-    states = az('policy', 'state', 'list', '--subscription', subscription, '--top', '5000',
-                '--filter', "complianceState eq 'NonCompliant'",
-                '--query', '[].{resourceId:resourceId, definitionId:policyDefinitionId, assignment:policyAssignmentName, '
-                           'assignmentId:policyAssignmentId, setDefinitionId:policySetDefinitionId, effect:policyDefinitionAction}')
+    states = attempt(policy_states, client, what='Policy data')
     if states is None:
-        print('   ! Policy data not available', file=sys.stderr)
         return
     ids = sorted({s['definitionId'] for s in states if s.get('definitionId')} |
                  {s['assignmentId'] for s in states if s.get('assignmentId')})
 
     def display_name(rid):
         version = '2022-06-01' if '/policyassignments/' in rid.lower() else '2021-06-01'
-        res = az('rest', '--method', 'get', '--url', f'https://management.azure.com{rid}?api-version={version}',
-                 '--query', 'properties.displayName')
-        return rid, res
+        res = attempt(client.get, rid, version, what=f"policy {rid.rsplit('/', 1)[-1]}") or {}
+        return rid, (res.get('properties') or {}).get('displayName')
 
     names = dict(pmap(display_name, ids))
     out = [{'resourceId': (s.get('resourceId') or '').lower(),
@@ -257,25 +219,25 @@ def collect_policy(audit, subscription):
     print(f"   {len(out)} non-compliant policy states on {len({o['resourceId'] for o in out})} resources")
 
 
-def collect_key_vaults(audit, resources):
-    graph = from_graph('microsoft.keyvault/vaults')
-    if graph is not None:
-        save(audit / '06-security' / 'key-vaults.json', graph)
+def collect_key_vaults(client, audit, resources, graph):
+    found = of_type(graph, 'microsoft.keyvault/vaults')
+    if found is not None:
+        save(audit / '06-security' / 'key-vaults.json', found)
         return
     vaults = [r for r in resources if r.get('type', '').lower() == 'microsoft.keyvault/vaults']
     print(f'Collecting details for {len(vaults)} Key Vaults...')
-    details = pmap(lambda v: az('keyvault', 'show', '--name', v['name'], '-g', v['resourceGroup']), vaults)
+    details = pmap(lambda v: attempt(client.get, v['id'], '2023-07-01', what=v['name']), vaults)
     save(audit / '06-security' / 'key-vaults.json', [d or v for d, v in zip(details, vaults)])
 
 
-def collect_databricks(audit, resources):
-    graph = from_graph('microsoft.databricks/workspaces')
-    if graph is not None:
-        save(audit / '09-databricks' / 'databricks-workspaces.json', graph)
+def collect_databricks(client, audit, resources, graph):
+    found = of_type(graph, 'microsoft.databricks/workspaces')
+    if found is not None:
+        save(audit / '09-databricks' / 'databricks-workspaces.json', found)
         return
     workspaces = [r for r in resources if r.get('type', '').lower() == 'microsoft.databricks/workspaces']
     print(f'Collecting details for {len(workspaces)} Databricks workspaces...')
-    details = pmap(lambda w: az('resource', 'show', '--ids', w['id']), workspaces)
+    details = pmap(lambda w: attempt(client.get, w['id'], '2023-02-01', what=w['name']), workspaces)
     save(audit / '09-databricks' / 'databricks-workspaces.json', [d or w for d, w in zip(details, workspaces)])
 
 
@@ -433,7 +395,7 @@ def _databricks_get(base, path, token, paging):
     return items, None
 
 
-def collect_databricks_components(audit, resources):
+def collect_databricks_components(client, audit):
     workspaces = [w for w in json.loads((audit / '09-databricks' / 'databricks-workspaces.json').read_text())
                   if (w.get('properties') or {}).get('workspaceUrl')] \
         if (audit / '09-databricks' / 'databricks-workspaces.json').exists() else []
@@ -441,17 +403,13 @@ def collect_databricks_components(audit, resources):
     if not workspaces:
         save(audit / '09-databricks' / 'workspace-components.json', [])
         return
-    tok = subprocess.run(['az', 'account', 'get-access-token', '--resource', DATABRICKS_RESOURCE,
-                          '--query', 'accessToken', '--output', 'tsv'], capture_output=True, text=True)
-    token = tok.stdout.strip()
-    if tok.returncode != 0 or not token:
-        print(f'   ! could not get a Databricks token: {" ".join(tok.stderr.split())[:200]}', file=sys.stderr)
+    token = attempt(client.tokens.token, DATABRICKS_RESOURCE, what='could not get a Databricks token')
 
     def one(w):
         base = 'https://' + w['properties']['workspaceUrl']
         entry = {'workspaceId': w['id'], 'workspaceName': w['name'], 'url': base, 'sections': {}}
         if not token:
-            entry['error'] = 'No Databricks token (az account get-access-token failed)'
+            entry['error'] = 'No Databricks token (the Azure sign-in could not get one)'
             return entry
         for key, path, field, paging, shape in DATABRICKS_SECTIONS:
             raw, err = _databricks_get(base, path, token, paging)
@@ -473,22 +431,22 @@ def collect_databricks_components(audit, resources):
     save(audit / '09-databricks' / 'workspace-components.json', pmap(one, workspaces))
 
 
-def collect_sql_databases(audit, resources):
+def collect_sql_databases(client, audit, resources):
     servers = [r for r in resources if r.get('type', '').lower() == 'microsoft.sql/servers']
     print(f'Collecting databases on {len(servers)} SQL servers...')
-    dbs = pmap(lambda s: az('sql', 'db', 'list', '--server', s['name'], '-g', s['resourceGroup']) or [], servers)
-    save(audit / '04-storage' / 'sql-databases.json', [d for group in dbs for d in group])
+    dbs = pmap(lambda s: attempt(client.list, f"{s['id']}/databases", '2021-11-01', what=s['name']) or [], servers)
+    save(audit / '04-storage' / 'sql-databases.json', [with_group(flatten(d)) for group in dbs for d in group])
 
 
-def collect_app_insights(audit, resources):
-    graph = from_graph('microsoft.insights/components')
-    if graph is not None:  # already scrubbed: keys replaced by ikeyHash
-        save(audit / '07-monitoring' / 'app-insights.json', graph)
+def collect_app_insights(client, audit, resources, graph):
+    found = of_type(graph, 'microsoft.insights/components')
+    if found is not None:  # already scrubbed: keys replaced by ikeyHash
+        save(audit / '07-monitoring' / 'app-insights.json', found)
         return
     comps = [r for r in resources if r.get('type', '').lower() == 'microsoft.insights/components']
     print(f'Collecting {len(comps)} App Insights components...')
     out = []
-    for c in pmap(lambda r: az('resource', 'show', '--ids', r['id']), comps):
+    for c in pmap(lambda r: attempt(client.get, r['id'], '2020-02-02', what=r['name']), comps):
         if not c:
             continue
         props = c.get('properties') or {}
@@ -500,13 +458,13 @@ def collect_app_insights(audit, resources):
     save(audit / '07-monitoring' / 'app-insights.json', out)
 
 
-def collect_diagnostic_settings(audit, resources):
+def collect_diagnostic_settings(client, audit, resources):
     targets = [r for r in resources if r.get('type', '').lower() in DIAGNOSTIC_TYPES]
     print(f'Collecting diagnostic settings for {len(targets)} resources...')
 
     def one(r):
-        res = az('monitor', 'diagnostic-settings', 'list', '--resource', r['id'])
-        items = res.get('value', []) if isinstance(res, dict) else (res or [])
+        items = flatten(attempt(client.list, f"{r['id']}/providers/Microsoft.Insights/diagnosticSettings",
+                                '2021-05-01-preview', what=f"{r['name']} diagnostic settings") or [])
         return [{'resourceId': r['id'], 'name': s.get('name'), 'workspaceId': s.get('workspaceId'),
                  'storageAccountId': s.get('storageAccountId'),
                  'eventHubAuthorizationRuleId': s.get('eventHubAuthorizationRuleId')} for s in items]
@@ -514,22 +472,28 @@ def collect_diagnostic_settings(audit, resources):
     save(audit / '07-monitoring' / 'diagnostic-settings.json', [s for group in pmap(one, targets) for s in group])
 
 
-def collect_deployments(audit):
+def collect_deployments(client, audit):
     groups = load(audit / '01-overview' / 'resource-groups.json') or []
     print(f'Collecting deployment history for {len(groups)} resource groups...')
-    query = ('[].{name:name, timestamp:properties.timestamp, state:properties.provisioningState, '
-             'template:properties.templateLink.uri, resources:properties.outputResources[].id}')
 
     def one(g):
-        deps = az('deployment', 'group', 'list', '-g', g['name'], '--query', query) or []
-        for d in deps:
-            d['resourceGroup'] = g['name']
-        return deps
+        path = f"/subscriptions/{client.subscription_id}/resourcegroups/{g['name']}/providers/Microsoft.Resources/deployments"
+        out = []
+        for d in attempt(client.list, path, '2021-04-01', what=f"{g['name']} deployments") or []:
+            p = d.get('properties') or {}
+            out.append({'name': d.get('name'), 'timestamp': p.get('timestamp'), 'state': p.get('provisioningState'),
+                        'template': (p.get('templateLink') or {}).get('uri'),
+                        'resources': [x['id'] for x in p['outputResources'] if x.get('id')] if p.get('outputResources') else None,
+                        'resourceGroup': g['name']})
+        return out
 
     save(audit / '01-overview' / 'deployments.json', [d for group in pmap(one, groups) for d in group])
 
 
-def collect_apim_backends(audit, resources):
+APIM_API = '2022-08-01'
+
+
+def collect_apim_backends(client, audit, resources):
     """What each API Management instance fronts: named backends and API service URLs (no credentials)."""
     services = [r for r in resources if r.get('type', '').lower() == 'microsoft.apimanagement/service']
     if not services:
@@ -537,8 +501,7 @@ def collect_apim_backends(audit, resources):
     print(f'Collecting API Management backends ({len(services)} instances)...')
 
     def one(svc):
-        res = az('rest', '--method', 'get', '--url',
-                 f"https://management.azure.com{svc['id']}/backends?api-version=2022-08-01", '--query', 'value')
+        res = attempt(client.list, f"{svc['id']}/backends", APIM_API, what=f"{svc['name']} backends")
         return [{'serviceId': svc['id'], 'name': b.get('name'), 'url': (b.get('properties') or {}).get('url'),
                  'resourceId': (b.get('properties') or {}).get('resourceId', '').replace('https://management.azure.com', '') or None,
                  'protocol': (b.get('properties') or {}).get('protocol')} for b in res or []] + apis(svc)
@@ -546,8 +509,8 @@ def collect_apim_backends(audit, resources):
     def apis(svc):
         """Each API's service URL, plus URLs from its policy: set-backend-service base URLs (backends) and
         CORS allowed origins (front ends that call it). Only those URLs are kept, never the policy text."""
-        base = f"https://management.azure.com{svc['id']}"
-        res = az('rest', '--method', 'get', '--url', f'{base}/apis?api-version=2022-08-01', '--query', 'value') or []
+        base = svc['id']
+        res = attempt(client.list, f'{base}/apis', APIM_API, what=f"{svc['name']} APIs") or []
         out = []
         for a in res:
             name = (a.get('properties') or {}).get('displayName') or a.get('name')
@@ -557,12 +520,9 @@ def collect_apim_backends(audit, resources):
         return out + policy_urls(svc, f'{base}/policies/policy', 'all APIs')
 
     def policy_urls(svc, url, name):
-        # The policy endpoint answers with bare XML (not JSON), so az's own parsing can't be used.
-        try:
-            result = subprocess.run(['az', 'rest', '--method', 'get', '--url', f'{url}?api-version=2022-08-01&format=rawxml'],
-                                    capture_output=True, text=True, timeout=120)
-            root = ET.fromstring(result.stdout.lstrip('\ufeff').strip()) if result.returncode == 0 else None
-        except (OSError, subprocess.TimeoutExpired, ET.ParseError):
+        try:  # the policy endpoint answers with bare XML, not JSON; most APIs have no policy (404)
+            root = ET.fromstring(client.get_text(url, APIM_API, format='rawxml').strip())
+        except (AzureError, ET.ParseError):
             root = None
         if root is None:
             return []
@@ -580,7 +540,7 @@ CHILD_TYPES_FILE = Path(__file__).resolve().parent.parent / 'config' / 'child-ty
 # records, encryption and backup settings), and anything that holds or names secrets or people (keys, secrets, tokens,
 # credentials, certificates, users, subscriptions, named values, ...). Whole types can be skipped in the catalog.
 CHILD_SKIP_RE = re.compile(
-    r'^(list|test|generate|move|validate|check|import|purge|query|metadata|metrics|events|usages?|operations?|providers|'
+    r'^(auditrecords|list|test|generate|move|validate|check|import|purge|query|metadata|metrics|events|usages?|operations?|providers|'
     r'diagnosticsettings|eventgridfilters|privatelinkresources|privateendpointconnections?|reports|advisors|aggregated|'
     r'recommended|restorabledropped|recoverable|serviceobjectives|automatictuning|networkconfig|networkrulesets|'
     r'managedtrafficconfig|lastknowngood|premieraddons|silos|hoboconfigurations|capabilityhosts|managednetworks|'
@@ -604,7 +564,7 @@ def stable_api(versions):
     return next((v for v in versions if 'preview' not in v), versions[0] if versions else None)
 
 
-def collect_child_resources(audit, resources):
+def collect_child_resources(client, audit, resources):
     """What sits inside resources that Azure lists as one item: model deployments and projects in AI accounts, APIs
     and their routes in API Management, queues and topics, databases, slots, endpoints, pipelines, ...
 
@@ -621,8 +581,9 @@ def collect_child_resources(audit, resources):
     namespaces = sorted({r['type'].split('/')[0].lower() for r in parents})
 
     def provider(ns):
-        res = az('provider', 'show', '-n', ns, '--query', 'resourceTypes[].{t:resourceType, v:apiVersions}')
-        return ns, {x['t'].lower(): (x['t'], stable_api(x['v'])) for x in res or [] if x.get('t')}
+        res = attempt(client.get, f'/subscriptions/{client.subscription_id}/providers/{ns}', '2021-04-01', what=ns) or {}
+        return ns, {x['resourceType'].lower(): (x['resourceType'], stable_api(x.get('apiVersions')))
+                    for x in res.get('resourceTypes') or [] if x.get('resourceType')}
     meta = dict(pmap(provider, namespaces))
 
     plan = {}  # (parent type, child name) -> api version
@@ -649,25 +610,24 @@ def collect_child_resources(audit, resources):
 
     calls = {'n': 0}
 
-    def arm_list(url):
-        out, nxt = [], url
-        for _ in range(20):
+    def arm_list(path, api):
+        """Items of a child list (up to MAX_CHILDREN), or None if the service refuses it or it isn't a list."""
+        out = []
+        try:
+            # Only throttling is retried: a stopped service answers with a gateway timeout every time.
+            for page in client.pages(path, api, max_pages=20, retry=(429,)):
+                calls['n'] += 1
+                out += page
+                if len(out) >= MAX_CHILDREN:
+                    break
+        except AzureError:  # a refusal is an expected answer here
             calls['n'] += 1
-            res = az('rest', '--method', 'get', '--url', nxt, quiet=True)
-            if res is None and 'Too Many Requests' in (_last.error or ''):
-                time.sleep(10)  # throttled: one retry
-                res = az('rest', '--method', 'get', '--url', nxt, quiet=True)
-            if not isinstance(res, dict) or not isinstance(res.get('value'), list):
-                return out if out else None  # an error, or a single settings object rather than a collection
-            out += res['value']
-            nxt = res.get('nextLink')
-            if not nxt or len(out) >= MAX_CHILDREN:
-                break
+            return out or None
         return out
 
     def list_children(job):
         parent, child, api = job
-        items = arm_list(f"https://management.azure.com{parent['id']}/{child}?api-version={api}")
+        items = arm_list(f"{parent['id']}/{child}", api)
         return job, items
 
     # Probe each child type on one resource; keep the types the service answers with a list.
@@ -688,7 +648,7 @@ def collect_child_resources(audit, resources):
     apis = [r for r in rows if r['type'].lower() == 'microsoft.apimanagement/service/apis']
 
     def routes(row):
-        ops = arm_list(f"https://management.azure.com{row['id']}/operations?api-version={row['_api']}") or []
+        ops = arm_list(f"{row['id']}/operations", row['_api']) or []
         return row, ops
     for row, ops in pmap(routes, apis):
         row['operations'] = [{'method': (o.get('properties') or {}).get('method'), 'route': (o.get('properties') or {}).get('urlTemplate'),
@@ -747,35 +707,23 @@ BILLING_DAYS = 30
 GENERATED_RUN = re.compile(r'^predictive optimization|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', re.I)
 
 
-def cost_query(subscription, body, attempts=4):
-    """Run a Cost Management query, waiting out its rate limit (429). Returns rows as dicts, or None."""
-    url = (f'https://management.azure.com/subscriptions/{subscription}/providers/Microsoft.CostManagement/query'
-           '?api-version=2023-11-01')
-    for attempt in range(attempts):
-        try:
-            result = subprocess.run(['az', 'rest', '--method', 'post', '--url', url, '--body', json.dumps(body),
-                                     '--output', 'json'], capture_output=True, text=True, timeout=300)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            print(f'   ! cost query: {e}', file=sys.stderr)
-            return None
-        if result.returncode == 0:
-            props = json.loads(result.stdout)['properties']
-            cols = [c['name'] for c in props['columns']]
-            return [dict(zip(cols, row)) for row in props['rows']]
-        err = ' '.join(result.stderr.split())
-        if '429' not in err or attempt == attempts - 1:
-            print(f'   ! cost query: {err[:200]}', file=sys.stderr)
-            return None
-        time.sleep(30 * (attempt + 1))
+def cost_query(client, body):
+    """Run a Cost Management query. Returns rows as dicts, or None."""
+    res = attempt(client.post, f'/subscriptions/{client.subscription_id}/providers/Microsoft.CostManagement/query',
+                  '2023-11-01', body, what='cost query')
+    if res is None:
+        return None
+    cols = [c['name'] for c in res['properties']['columns']]
+    return [dict(zip(cols, row)) for row in res['properties']['rows']]
 
 
-def collect_databricks_billing(audit, subscription):
+def collect_databricks_billing(client, audit):
     print('Collecting Databricks cost by serving endpoint and job (Azure billing tags)...')
     end = datetime.now(timezone.utc).date()
     start = end - timedelta(days=BILLING_DAYS)
     out = {'from': start.isoformat(), 'to': end.isoformat(), 'currency': None, 'workspaces': {}}
     for tag in BILLING_TAGS:
-        rows = cost_query(subscription, {
+        rows = cost_query(client, {
             'type': 'ActualCost', 'timeframe': 'Custom',
             'timePeriod': {'from': f'{start}T00:00:00Z', 'to': f'{end}T23:59:59Z'},
             'dataset': {'granularity': 'None', 'aggregation': {'totalCost': {'name': 'Cost', 'function': 'Sum'}},
@@ -802,7 +750,7 @@ def collect_databricks_billing(audit, subscription):
     # Which Unity Catalog models each endpoint served. Cost Management groups by one tag at a time, so this is
     # one query per endpoint name (filtered on EndpointName, grouped by ModelName).
     for name in sorted({n for w in out['workspaces'].values() for n in (w.get('EndpointName') or {})}):
-        rows = cost_query(subscription, {
+        rows = cost_query(client, {
             'type': 'ActualCost', 'timeframe': 'Custom',
             'timePeriod': {'from': f'{start}T00:00:00Z', 'to': f'{end}T23:59:59Z'},
             'dataset': {'granularity': 'None', 'aggregation': {'totalCost': {'name': 'Cost', 'function': 'Sum'}},
@@ -832,34 +780,45 @@ def main():
     if not resources:
         print(f'No resources in {audit}/01-overview/all-resources.json; run the list commands first.')
         sys.exit(1)
-    sub = current_subscription().get('id')
+    ids = {r['id'].split('/')[2].lower() for r in resources if r.get('id', '').lower().startswith('/subscriptions/')}
+    if len(ids) != 1:
+        print(f'{audit} should hold one subscription, found {len(ids)}.')
+        sys.exit(1)
+    subscription = ids.pop()  # the audit's own, whatever az is currently set to
+    client = AzureClient(CliTokens(subscription), subscription)
+    try:
+        client.tokens.token()
+    except AzureError as e:
+        print(f'Could not sign in to Azure: {e}', file=sys.stderr)
+        sys.exit(1)
     if '--contents-only' in sys.argv:  # model deployments and API routes of an existing audit
-        collect_child_resources(audit, resources)
+        collect_child_resources(client, audit, resources)
         return
     if '--databricks-only' in sys.argv:
-        collect_databricks_components(audit, resources)
-        if sub:
-            collect_databricks_billing(audit, sub)
+        collect_databricks_components(client, audit)
+        collect_databricks_billing(client, audit)
         return
-    if sub:
-        collect_subscriptions(audit)
-        collect_resource_graph(audit, sub)
-        collect_defender(audit, sub)
-        collect_policy(audit, sub)
-    if '--posture-only' in sys.argv:
+    collect_all(client, audit, resources, posture_only='--posture-only' in sys.argv)
+
+
+def collect_all(client, audit, resources, posture_only=False):
+    collect_subscriptions(client, audit)
+    graph = collect_resource_graph(client, audit)
+    collect_defender(client, audit)
+    collect_policy(client, audit)
+    if posture_only:
         return
-    collect_app_config(audit, resources)
-    collect_key_vaults(audit, resources)
-    collect_apim_backends(audit, resources)
-    collect_child_resources(audit, resources)
-    collect_databricks(audit, resources)
-    collect_databricks_components(audit, resources)
-    if sub:
-        collect_databricks_billing(audit, sub)
-    collect_sql_databases(audit, resources)
-    collect_app_insights(audit, resources)
-    collect_diagnostic_settings(audit, resources)
-    collect_deployments(audit)
+    collect_app_config(client, audit, resources)
+    collect_key_vaults(client, audit, resources, graph)
+    collect_apim_backends(client, audit, resources)
+    collect_child_resources(client, audit, resources)
+    collect_databricks(client, audit, resources, graph)
+    collect_databricks_components(client, audit)
+    collect_databricks_billing(client, audit)
+    collect_sql_databases(client, audit, resources)
+    collect_app_insights(client, audit, resources, graph)
+    collect_diagnostic_settings(client, audit, resources)
+    collect_deployments(client, audit)
 
 
 if __name__ == '__main__':

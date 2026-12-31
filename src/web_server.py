@@ -36,12 +36,14 @@ from datetime import timedelta
 from flask import Flask, Response, abort, jsonify, redirect, request, send_from_directory, session
 
 import admin
+import collect_inventory
 import confluence
 import graph_export
 import offline_copy
 import app_links
 import app_tags
 import repo_scan
+from azure_client import AzureClient, AzureError, CliTokens
 from dashboard_ui import (AUDIT_DIR_PATTERN, CONFIG_FILE, DEFAULT_CONFIG, ROOT, app_configured, app_selection, audit_meta,
                           audit_time, find_latest_audit, load_config, names, page, record_settings, settings_for_audit,
                           BRAND, CSS, FAVICON, FONTS, LOGO_SVG, THEME_HEAD_JS)
@@ -1018,20 +1020,14 @@ def subscription_tags():
     if cached and time.time() - cached[0] < 600:
         return jsonify(cached[1])
     try:
-        out = subprocess.run(['az', 'resource', 'list', '--subscription', sub, '--query',
-                              '[].{id:id, name:name, resourceGroup:resourceGroup, tags:tags}', '--output', 'json'],
-                             capture_output=True, text=True, timeout=300)
-        groups = subprocess.run(['az', 'group', 'list', '--subscription', sub, '--query', '[].{name:name, tags:tags}',
-                                 '--output', 'json'], capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return jsonify({'status': 'error', 'message': str(e)}), 502
-    if out.returncode != 0:
-        err = ' '.join(out.stderr.split())
-        action = re.search(r"perform action '([^']+)'", err)
-        message = f'permission denied, needs {action.group(1)}' if action else (err[-300:] or 'az failed')
-        return jsonify({'status': 'error', 'message': message}), 502
-    resources = json.loads(out.stdout or '[]')
-    rgs = json.loads(groups.stdout or '[]') if groups.returncode == 0 else []
+        client = AzureClient(CliTokens(sub))
+        resources = collect_inventory.list_resources(client)
+    except AzureError as e:
+        return jsonify({'status': 'error', 'message': str(e)[-300:]}), 502
+    try:
+        rgs = client.list(f'/subscriptions/{client.subscription_id}/resourcegroups', '2021-04-01')
+    except AzureError:
+        rgs = []
     index = app_tags.TagIndex(resources, rgs, keys)
     catalog = tag_catalog(index, [r['id'] for r in resources if r.get('id')], source='live', subscription=sub,
                           resources=len(resources))

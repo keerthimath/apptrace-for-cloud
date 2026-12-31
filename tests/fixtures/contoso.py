@@ -1,5 +1,5 @@
 """
-A small, fictional audit ("Contoso Prod") written in the same layout scripts/audit-resources.sh produces.
+A small, fictional audit ("Contoso Prod") written in the same layout an audit (scripts/audit-resources.sh) produces.
 
 The orders app has a dev and a prod environment. Its resource groups carry the app's tags, so resources inherit
 them. The web apps' settings point at storage, a Key Vault and an outside search service; the dev app calls the

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **One Azure client** (`src/azure_client.py`) replaces the separate Azure CLI commands of an audit. `az login` is
+  still how you sign in; AppTrace takes the access token from it and calls the management API itself. Audits start
+  far fewer processes, and an audit no longer changes which subscription `az` is set to.
+- **Read-only by construction**: the client sends GET, plus four listed POSTs that only read, and refuses anything
+  else before fetching a token. The token goes to `management.azure.com` only, and redirects aren't followed.
+- **Partial access works better**: when an account can't list a type over the whole subscription (Reader on one
+  resource group), its details come from Azure Resource Graph.
+- The audit no longer writes `.txt` tables of each list, `openai-resources.json`, or the lists of blob containers,
+  queues and topics as text (queues and topics are in `child-resources.json`). Role assignments no longer look up
+  people's names in the directory. No dashboard used any of these.
+
 ## 0.2.1 (2026-12-31)
 
 - **Security:** secret-looking values in named settings of a resource's definition, such as a container's environment

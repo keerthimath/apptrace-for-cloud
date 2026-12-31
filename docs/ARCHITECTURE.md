@@ -6,7 +6,7 @@ serving the app and its data.
 
 ```
 az login ─► scripts/audit-resources.sh ─► data/audit-YYYYMMDD_HHMMSS/ ─► generators ─► dashboard-data.json
-             (az CLI lists, Section 1-10)     01-overview/ … 12-docs/                 app-data.json (+ app map)
+             src/collect_inventory.py (1-10)  01-overview/ … 12-docs/                 app-data.json (+ app map)
              src/collect_details.py (11)      10-reports/AUDIT_SUMMARY.txt            app-graph.json/.graphml/.mmd
              src/repo_scan.py (12)            settings-used.json                              │
              src/confluence_scan.py (13)                                                       ▼
@@ -19,8 +19,8 @@ az login ─► scripts/audit-resources.sh ─► data/audit-YYYYMMDD_HHMMSS/ �
 
 | Folder | Written by | Holds |
 |---|---|---|
-| `01-overview/` | audit script, `collect_details.py` | all resources, resource groups, Resource Graph properties, deployments, subscriptions, child resources (`child-resources.json`) |
-| `02-compute/` … `09-databricks/` | audit script, `collect_details.py` | per-type details: web apps and their (sanitised) settings, API Management backends, storage, Key Vaults, identities, role assignments, Defender, Policy, networking, Databricks workspaces and their contents, Databricks billing tags |
+| `01-overview/` | `collect_inventory.py`, `collect_details.py` | all resources, resource groups, Resource Graph properties, deployments, subscriptions, child resources (`child-resources.json`) |
+| `02-compute/` … `09-databricks/` | `collect_inventory.py`, `collect_details.py` | per-type details: web apps and their (sanitised) settings, API Management backends, storage, Key Vaults, identities, role assignments, Defender, Policy, networking, Databricks workspaces and their contents, Databricks billing tags |
 | `10-reports/` | audit script, generators | `AUDIT_SUMMARY.txt` (the subscription name is read from here), `app-membership.json` |
 | `11-repos/` | `repo_scan.py` | references found in code |
 | `12-docs/` | `confluence_scan.py` | references found in Confluence pages |
@@ -31,6 +31,8 @@ az login ─► scripts/audit-resources.sh ─► data/audit-YYYYMMDD_HHMMSS/ �
 
 | Module | Role |
 |---|---|
+| `azure_client.py` | The only place that calls Azure's management API: read-only by construction, for whoever its tokens belong to; tokens from `az login` (`CliTokens`) |
+| `collect_inventory.py` | What is in the subscription: resources, groups, a list per type (from Resource Graph when a list is refused), role assignments, tag reports |
 | `collect_details.py` | Details list commands don't return: Resource Graph, Defender, Policy, app settings (reduced to references), Databricks contents and billing tags, API Management backends and callers, diagnostics, deployments, child resources |
 | `resource_details.py` | Turns an audit folder into resource records: categories, environments, settings and **findings** (built-in checks, Defender, Policy, MCSB controls) |
 | `azure_refs.py` | Finds references to Azure resources in text (hostnames, Key Vault references, resource IDs, serving endpoints) and secret-looking text; resolves references to resources |

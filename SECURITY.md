@@ -20,8 +20,9 @@ folder and `config/server.json` as sensitive: they describe your cloud environme
 ### What it reads
 
 - Azure: resource lists and properties, role assignments, Defender for Cloud and Azure Policy results, cost
-  grouped by Databricks billing tags. Everything is read-only (`az ... list/show`, `az rest` GET, Resource Graph
-  and Cost Management queries). Web app settings need `Microsoft.Web/sites/config/list/action`.
+  grouped by Databricks billing tags. Everything is read-only: `src/azure_client.py` sends GET and four listed
+  POSTs that only read (Resource Graph, Cost Management, Policy states, app settings lists) and refuses anything else.
+  The access token comes from `az login`, stays in memory and goes to `management.azure.com` only. Web app settings need `Microsoft.Web/sites/config/list/action`.
 - Databricks workspaces, Azure DevOps / git repositories and Confluence pages, when configured: read-only.
 
 ### What it stores, and where
