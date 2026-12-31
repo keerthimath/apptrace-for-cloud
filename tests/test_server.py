@@ -1,5 +1,7 @@
 """Sign-in, owner and viewer roles, viewer shares and the export lock."""
 
+import copy
+
 import pytest
 
 from tests.conftest import load_script
@@ -14,6 +16,9 @@ def web(server_file, monkeypatch, tmp_path, audit):
     web.app.config['TESTING'] = True
     monkeypatch.setattr(web, 'audits_by_subscription', lambda: {'Contoso Prod': audit})
     monkeypatch.setattr(web, 'find_latest_audit', lambda: audit)
+    # never the developer's own config/config.json: a fresh clone doesn't have one
+    monkeypatch.setattr(web, 'load_config', lambda: copy.deepcopy(contoso.CONFIG))
+    monkeypatch.setattr(web, 'CONFIG_FILE', tmp_path / 'config.json')
     load_script('generate-dashboard-generic.py').write_dashboard_data(audit, contoso.CONFIG)
     return web
 
