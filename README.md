@@ -185,7 +185,7 @@ are saved, never code or page text. Secret-looking text is reported by kind and 
 
 ## Sharing with viewers
 
-The owner shares a subscription from the account menu on the Home page (**Viewer access**). Each shared
+The owner shares a subscription from the account menu (**Viewer access**). Each shared
 subscription gets its own generated password, shown once and listed as *subscription (app) – ••••last4* with a
 Revoke button. Viewers see that subscription's dashboards and app map only: no settings, no exports (CSV, PDF, PNG,
 app graph, offline copy). The server refuses the downloads; what is on screen can of course still be read.

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-31)
 
 - **Dashboards are a React web app** (`web/`: Vite, React, TypeScript) served by the server at `/ui/all`,
   `/ui/app` and `/ui/map`, with the same look and features: summary, findings, filters, grouping, detail panels,
@@ -11,6 +11,7 @@
   `/dashboards/*.html` links redirect.
 - **Viewer rules are enforced by the server**: exports (app graph, offline copy) are refused to viewers, and the web
   app hides CSV, PDF and PNG for them. In 0.1 the whole data sat in the page source.
+- **Viewer access** opens from the account menu on every page, not only Home.
 - **Offline copy** for the owner: one HTML file with an audit's data that opens without a server (account menu, or
   `python src/offline_copy.py`), behind a warning that it holds the whole inventory.
 - **Releases include the built web app** (`apptrace-for-cloud-<version>.tar.gz`), so running AppTrace needs no Node;

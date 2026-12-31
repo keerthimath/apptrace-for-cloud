@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { isOffline } from '../data';
 import type { Header } from '../types';
+import { ViewerAccess } from './ViewerAccess';
 
 export type Page = 'all' | 'app' | 'map';
 
@@ -92,6 +93,7 @@ interface Me { initials?: string; name?: string; email?: string; role?: string }
 
 function ProfileMenu() {
   const [me, setMe] = useState<Me | null>(null);
+  const [viewers, setViewers] = useState(false);
   const [open, setOpen, ref] = useMenu();
   useEffect(() => {
     if (isOffline()) return;
@@ -105,7 +107,10 @@ function ProfileMenu() {
       <div className="menu-pop profile-pop" role="menu" hidden={!open}>
         <div className="who"><b>{me.name || 'Signed in'}</b><span>{(me.role === 'owner' ? 'Owner · ' : '') + (me.email || '')}</span></div>
         <a role="menuitem" href="/readme">Read me</a>
-        {me.role === 'owner' && <a role="menuitem" href="/">Settings and viewer access</a>}
+        {me.role === 'owner' && <a role="menuitem" href="/">Settings</a>}
+        {me.role === 'owner' && (
+          <button type="button" role="menuitem" onClick={() => { setOpen(false); setViewers(true); }}>Viewer access…</button>
+        )}
         {me.role === 'owner' && (
           <a role="menuitem" href="/api/offline-copy" onClick={e => { if (!confirm(OFFLINE_WARNING)) e.preventDefault(); }}>
             Download offline copy…
@@ -113,6 +118,7 @@ function ProfileMenu() {
         )}
         <a role="menuitem" href="/logout" className="signout">Sign out</a>
       </div>
+      {viewers && <ViewerAccess onClose={() => setViewers(false)} />}
     </div>
   );
 }

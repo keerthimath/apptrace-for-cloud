@@ -129,3 +129,61 @@ describe('Offline copy download', () => {
     expect(screen.queryByRole('menuitem', { name: /Download offline copy/ })).toBeNull();
   });
 });
+
+describe('Viewer access', () => {
+  function serveViewers() {
+    serve('owner');
+    const base = globalThis.fetch;
+    const shares: object[] = [];
+    const posts: Record<string, string>[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url !== '/api/viewers') return base(url);
+      let body: object = { shares: [...shares], subscriptions: [{ name: 'Contoso Prod', app: 'Orders' }] };
+      let ok = true;
+      if (init?.method === 'POST') {
+        const sent = JSON.parse(String(init.body));
+        posts.push(sent);
+        const share = { id: 's1', subscription: 'Contoso Prod', app: 'Orders', last4: 'wxyz', created: '2026-01-01 10:00' };
+        if (sent.password !== 'owner-pw') { ok = false; body = { status: 'error', message: 'Wrong password.' }; }
+        else if (sent.action === 'share') { shares.splice(0, 1, share); body = { status: 'success', share, password: 'abcd-wxyz' }; }
+        else { shares.length = 0; body = { status: 'success' }; }
+      }
+      return { ok, status: ok ? 200 : 403, json: async () => body } as Response;
+    }));
+    return posts;
+  }
+
+  it('shares a subscription, shows the password once and revokes it', async () => {
+    const posts = serveViewers(); at('/ui/all');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Account' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Viewer access/ }));
+    expect(await screen.findByText(/Nothing shared yet/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Generate password' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Wrong password.');
+    expect(screen.queryByText('abcd-wxyz')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Your owner password'), { target: { value: 'owner-pw' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Generate password' }));
+    expect(await screen.findByText('abcd-wxyz')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(posts.at(-1)).toEqual({ action: 'share', subscription: 'Contoso Prod', password: 'owner-pw' });
+
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke Contoso Prod' }));
+    expect(await screen.findByText(/Nothing shared yet/)).toBeTruthy();
+    expect(screen.queryByText('abcd-wxyz')).toBeNull();
+    expect(posts.at(-1)).toEqual({ action: 'revoke', id: 's1', password: 'owner-pw' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('heading', { name: 'Viewer access' })).toBeNull();
+  });
+
+  it('is not offered to viewers', async () => {
+    serve('viewer'); at('/ui/all');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Account' }));
+    expect(screen.queryByRole('menuitem', { name: /Viewer access/ })).toBeNull();
+  });
+});

@@ -11,6 +11,11 @@ class MemoryStorage implements Storage {
 const storage = new MemoryStorage();
 Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
 Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+// jsdom has the dialog element without its modal methods.
+if (!HTMLDialogElement.prototype.showModal) {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new Event('close')); };
+}
 if (!window.matchMedia) {
   Object.defineProperty(window, 'matchMedia', { configurable: true, value: (q: string) => ({
     matches: false, media: q, onchange: null, addEventListener() {}, removeEventListener() {},
