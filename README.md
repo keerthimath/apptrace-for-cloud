@@ -17,6 +17,8 @@ a set of dashboards and an app map (a small React web app) served by a local web
 Everything runs on your machine. Nothing is sent anywhere except the read-only calls to Azure (and, if you
 configure them, Azure DevOps, git and Confluence). Secret values are never written to disk.
 
+The idea behind it, and how to try it by hand: [Every Resource Needs a Reason](https://keerthimath.github.io/blog/every-resource-needs-a-reason/).
+
 > Not affiliated with or endorsed by Microsoft. "Azure" is a trademark of Microsoft Corporation.
 
 | All resources | Application | App map |
