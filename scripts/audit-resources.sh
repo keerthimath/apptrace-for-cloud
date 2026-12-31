@@ -91,7 +91,10 @@ az functionapp list --output json > "${COMPUTE_DIR}/function-apps.json"
 az functionapp list --query "[].{name:name, resourceGroup:resourceGroup, state:state, host:defaultHostName}" --output table > "${COMPUTE_DIR}/function-apps.txt"
 
 log_message "Collecting Container Instances..."
-az container list --output json > "${COMPUTE_DIR}/container-instances.json" 2>/dev/null || echo "No Container Instances found" >> "${COMPUTE_DIR}/container-instances.txt"
+# Without the values of environment variables, which can be secrets.
+(set -o pipefail; az container list --output json 2>/dev/null \
+  | jq 'map(del(.containers[]?.environmentVariables[]? | .value, .secureValue) | del(.initContainers[]?.environmentVariables[]? | .value, .secureValue))' \
+  > "${COMPUTE_DIR}/container-instances.json") || echo "No Container Instances found" >> "${COMPUTE_DIR}/container-instances.txt"
 az container list --output table > "${COMPUTE_DIR}/container-instances.txt" 2>/dev/null || echo "No Container Instances found" >> "${COMPUTE_DIR}/container-instances.txt"
 
 # ============================================================================

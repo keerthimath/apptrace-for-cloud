@@ -59,3 +59,23 @@ def test_parameter_references_are_not_reported_as_secrets():
     from azure_refs import scrub_secrets
     _, found = scrub_secrets({'headers': {'Authorization': "@{parameters('token')}"}, 'apiKey': "[parameters('key')]"})
     assert found == []
+
+
+def test_named_values_that_hold_secrets_are_removed():
+    from azure_refs import scrub_secrets
+    clean, found = scrub_secrets({'env': [
+        {'name': 'DB_PASSWORD', 'value': 'Tr0ub4dor&3xyz'}, {'name': 'TOKEN_URL', 'value': 'https://login.example/token'},
+        {'name': 'API_KEY', 'value': "[parameters('key')]"}, {'name': 'LOG_LEVEL', 'value': 'information'}]})
+    assert [e.get('value') for e in clean['env']] == [None, 'https://login.example/token', "[parameters('key')]", 'information']
+    assert found == [{'path': 'env[0].DB_PASSWORD', 'kind': 'secret in a named value'}]
+
+
+def test_unattached_public_ip_and_plan_spelling():
+    from resource_details import describe
+    _, findings = describe('Microsoft.Network/publicIPAddresses', {'ipAddress': '203.0.113.20'})
+    assert findings == [['warn', 'Public IP not attached']]
+    nic = '/subscriptions/0/resourceGroups/rg/providers/Microsoft.Network/networkInterfaces/nic-1/ipConfigurations/ip'
+    config, findings = describe('Microsoft.Network/publicIPAddresses', {'ipConfiguration': {'id': nic}})
+    assert ['Attached to', 'nic-1', None] in config and not findings
+    for spelling in ('Microsoft.Web/serverFarms', 'Microsoft.Web/serverfarms'):
+        assert ['warn', 'Plan hosts no apps'] in describe(spelling, {'numberOfSites': 0})[1]

@@ -79,6 +79,8 @@ SENSITIVE_KEY_RE = re.compile(r'(connectionstring|password|secret|accesskey|shar
                               r'instrumentationkey|api[-_]?key|token|authorization|functions?[-_]?key|'
                               r'sharedaccesssignature)$', re.I)
 EXPRESSION_RE = re.compile(r'^\s*(?:@|\[|\{\{|\$\{)')
+# Named values that aren't secrets whatever their name says: expressions, plain URLs (TOKEN_URL) and resource IDs.
+PLAIN_VALUE_RE = re.compile(r'^\s*(?:@|\[|\{\{|\$\{|https?://[^?@\s]*$|/subscriptions/)', re.I)
 
 
 def scrub_secrets(value, path=''):
@@ -101,6 +103,12 @@ def scrub_secrets(value, path=''):
                         found.append({'path': here, 'kind': kinds[0] if kinds else f'{k} value'})
                 else:
                     out[k] = walk(item, here)
+            # A named value, e.g. a container's environment variable {name: DB_PASSWORD, value: ...}.
+            if isinstance(v.get('name'), str) and isinstance(v.get('value'), str) and SECRET_NAME_RE.search(v['name']) \
+                    and len(v['value'].strip()) >= 8 and not PLAIN_VALUE_RE.match(v['value']) \
+                    and not NOT_SECRET_RE.match(v['value']) and out.get('value') == v['value']:
+                del out['value']
+                found.append({'path': f"{where}.{v['name']}", 'kind': 'secret in a named value'})
             return out
         if isinstance(v, list):
             return [walk(item, f'{where}[{i}]') for i, item in enumerate(v)]

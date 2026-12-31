@@ -189,7 +189,7 @@ def describe(resource_type, d, app_cfg=None):
             add('Secrets in plain text', ', '.join(plain) or 'None',
                 'bad' if plain else None, 'Secrets stored in plain app settings')
 
-    elif t == 'Microsoft.Web/serverFarms':
+    elif t.lower() == 'microsoft.web/serverfarms':  # Azure spells it both ways
         add('SKU', _get(d, 'sku', 'name'))
         add('Tier', _get(d, 'sku', 'tier'))
         add('Workers', d.get('numberOfWorkers'))
@@ -282,7 +282,7 @@ def describe(resource_type, d, app_cfg=None):
         add('IP address', d.get('ipAddress'))
         add('Allocation', d.get('publicIPAllocationMethod'))
         add('SKU', _get(d, 'sku', 'name'))
-        add('Attached to', (_get(d, 'ipConfiguration', 'id') or '').split('/')[-3] or 'Nothing',
+        add('Attached to', ((_get(d, 'ipConfiguration', 'id') or '').split('/')[-3:] or [''])[0] or 'Nothing',
             None if d.get('ipConfiguration') else 'warn', 'Public IP not attached')
 
     elif t == 'Microsoft.Databricks/workspaces':
@@ -408,6 +408,8 @@ def load_resources(audit_dir):
     for g in load_json(audit_dir / '01-overview' / 'resource-graph.json') or []:
         if isinstance(g, dict) and g.get('id') and g['id'].lower() not in details:
             details[g['id'].lower()] = {**(g.get('properties') or {}), **g}
+        elif isinstance(g, dict) and g.get('_secretsFound') and g.get('id'):
+            details[g['id'].lower()].setdefault('_secretsFound', g['_secretsFound'])
     posture_by_id, _ = posture(audit_dir)
 
     app_config = {a['id'].lower(): a for a in load_json(audit_dir / '02-compute' / 'app-config.json') or []

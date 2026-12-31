@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1 (2026-12-31)
+
+- **Security:** secret-looking values in named settings of a resource's definition, such as a container's environment
+  variables, were saved in the audit folder as plain text. They are now removed, and reported as "Secret in the
+  resource definition". **Audits made with 0.2.0 or earlier may hold them**: delete old `data/audit-*` folders you
+  don't need, and run a new audit.
+- Fixed: a public IP address that isn't attached to anything stopped the audit.
+- Fixed: "Plan hosts no apps" and App Service plan details could be missing, depending on how Azure capitalised the type.
+
 ## 0.2.0 (2026-12-31)
 
 - **Dashboards are a React web app** (`web/`: Vite, React, TypeScript) served by the server at `/ui/all`,

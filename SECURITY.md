@@ -28,7 +28,7 @@ folder and `config/server.json` as sensitive: they describe your cloud environme
 
 | What | Where | How |
 |---|---|---|
-| Audit results | `data/audit-*/` | JSON (the collected data and the dashboard data). **App setting values are never saved**: only setting names and the resources they point at. Keys, passwords and connection strings are removed from Resource Graph and child-resource properties; child types that hold secrets (keys, secrets, credentials, named values) are never listed. |
+| Audit results | `data/audit-*/` | JSON (the collected data and the dashboard data). **App setting values are never saved**: only setting names and the resources they point at. Keys, passwords, connection strings and secret-looking named values (such as a container's environment variables) are removed from Resource Graph and child-resource properties; child types that hold secrets (keys, secrets, credentials, named values) are never listed. |
 | Code scans | `data/audit-*/11-repos/` | File paths, line numbers and what matched. Never the code. Shallow clones are kept in `data/repos/`. |
 | Confluence scans | `data/audit-*/12-docs/`, `data/confluence-cache.json` | Page titles, links, dates and what each page mentions. Never page text, never editor names. |
 | Secret-looking text | the two scans above | Only the kind (e.g. "storage account key") and where it was found. Never the value. |
