@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { isOffline } from '../data';
-import type { Header } from '../types';
+import type { Access, Header } from '../types';
 import { ViewerAccess } from './ViewerAccess';
 
 export type Page = 'all' | 'app' | 'map';
@@ -111,7 +111,7 @@ function ProfileMenu() {
         {me.role === 'owner' && (
           <button type="button" role="menuitem" onClick={() => { setOpen(false); setViewers(true); }}>Viewer access…</button>
         )}
-        {me.role === 'owner' && (
+        {(me.role === 'owner' || me.role === 'person') && (
           <a role="menuitem" href="/api/offline-copy" onClick={e => { if (!confirm(OFFLINE_WARNING)) e.preventDefault(); }}>
             Download offline copy…
           </a>
@@ -141,7 +141,23 @@ function SubscriptionPicker({ fallback }: { fallback: string }) {
   );
 }
 
-export function Shell({ header, active, hasApp, children }: { header: Header; active: Page; hasApp: boolean; children: ReactNode }) {
+export function AccessNote({ access }: { access?: Access }) {
+  if (!access) return null;
+  const when = (iso: string) => new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  return (
+    <div className="wrap" style={{ paddingBottom: 0 }}>
+      <div className={`notice ${access.wholeSubscription ? 'info' : 'warn'}`}>
+        Made with {access.by}'s Azure access on {when(access.made)}.
+        {!isOffline() && <> Deleted {when(access.expires)}.</>}
+        {!access.wholeSubscription && <> It covers only what that account can read in this subscription, so resources may be
+          missing, and so may roles granted on the whole subscription.</>}
+        {!access.appSettings && <> App settings were not read.</>}
+      </div>
+    </div>
+  );
+}
+
+export function Shell({ header, active, hasApp, access, children }: { header: Header; active: Page; hasApp: boolean; access?: Access; children: ReactNode }) {
   const links: [Page | 'home', string, string][] = [];
   if (!isOffline()) links.push(['home', 'Home', '/']);
   links.push(['all', 'All resources', pageHref('all')]);
@@ -169,6 +185,7 @@ export function Shell({ header, active, hasApp, children }: { header: Header; ac
       {isOffline() && (
         <div className="wrap" style={{ paddingBottom: 0 }}><div className="notice warn">Offline copy: it holds the whole inventory of this subscription. Share it only with people who may see all of it.</div></div>
       )}
+      <AccessNote access={access} />
       {children}
     </>
   );

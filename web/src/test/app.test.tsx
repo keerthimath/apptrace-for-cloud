@@ -27,6 +27,41 @@ function at(path: string) {
 beforeEach(() => { localStorage.clear(); delete window.__APPTRACE_DATA__; });
 afterEach(() => { vi.unstubAllGlobals(); });
 
+describe('Hosted mode', () => {
+  const access = { by: 'bob@contoso.example', made: '2026-01-01T10:00:00+00:00', expires: '2026-01-02T10:00:00+00:00', wholeSubscription: false, appSettings: false };
+  function serveHosted(extra = {}) {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const viewer = { role: 'person', exports: true };
+      const body = url.endsWith('/api/data/all') ? { ...ALL, viewer, access: { ...access, ...extra } }
+        : url.endsWith('/api/me') ? { initials: 'BB', name: 'Bob Baker', role: 'person' } : null;
+      return { ok: body !== null, status: body ? 200 : 404, json: async () => body } as Response;
+    }));
+  }
+
+  it('says whose access the report was made with and what it may miss', async () => {
+    serveHosted(); at('/ui/all');
+    render(<App />);
+    const note = await screen.findByText(/Made with bob@contoso.example's Azure access/);
+    expect(note.textContent).toMatch(/only what that account can read/);
+    expect(note.textContent).toMatch(/App settings were not read/);
+  });
+
+  it('warns about nothing when the account reads everything', async () => {
+    serveHosted({ wholeSubscription: true, appSettings: true }); at('/ui/all');
+    render(<App />);
+    const note = await screen.findByText(/Made with bob@contoso.example's Azure access/);
+    expect(note.textContent).not.toMatch(/only what|were not read/);
+  });
+
+  it('offers the offline copy but no viewer access or settings', async () => {
+    serveHosted(); at('/ui/all');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Account' }));
+    expect(screen.getByRole('menuitem', { name: /offline copy/ })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: /Viewer access|Settings/ })).toBeNull();
+  });
+});
+
 describe('All resources', () => {
   it('shows every resource, the findings and the exports for the owner', async () => {
     serve('owner'); at('/ui/all');

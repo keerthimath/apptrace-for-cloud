@@ -23,7 +23,7 @@ import audit_diff
 import app_tags
 from dashboard_ui import (record_settings, settings_for_audit, GROUP_OPTIONS, app_configured, app_selection,
                           find_latest_audit, load_config, names)
-from resource_details import get_environment, load_resources, workspace_error
+from resource_details import get_environment, load_json, load_resources, workspace_error
 
 
 def extract_friendly_name(full_name):
@@ -158,6 +158,9 @@ def databricks_gap_text(audit_dir):
 def settings_gap_text(audit_dir, resources):
     if app_config_readable(audit_dir, resources):
         return None
+    if any(a.get('settingsOff') for a in load_json(Path(audit_dir) / '02-compute' / 'app-config.json') or []):
+        return ("App settings weren't read, because they were turned off for this audit. Resources and outside "
+                "dependencies that only appear there are missing, and so is the check for secrets in them.")
     return ("The app settings of its web and function apps couldn't be read (your account needs "
             "`Microsoft.Web/sites/config/list/action`, e.g. Website Contributor), so resources and outside "
             "dependencies they point at may be missing.")

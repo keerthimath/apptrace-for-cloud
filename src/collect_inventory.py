@@ -86,12 +86,14 @@ SECTIONS = [
 class Log:
     """Progress on screen and in the audit's summary file."""
 
-    def __init__(self, audit):
+    def __init__(self, audit, echo=True):
+        self.echo = echo
         self.path = audit / '10-reports' / 'AUDIT_SUMMARY.txt'
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def __call__(self, text=''):
-        print(text, flush=True)
+        if self.echo:
+            print(text, flush=True)
         with open(self.path, 'a') as f:
             f.write(text + '\n')
 

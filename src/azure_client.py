@@ -32,6 +32,7 @@ READ_POSTS = [re.compile(p + r'/?$', re.I) for p in (
     _SUB + r'/providers/Microsoft\.PolicyInsights/policyStates/latest/queryResults',
     _SUB + r'/resourceGroups/[^/?#]+/providers/Microsoft\.Web/sites/[^/?#]+/config/(appsettings|connectionstrings)/list',
 )]
+APP_SETTINGS = READ_POSTS[-1]
 
 
 class AzureError(Exception):
@@ -98,8 +99,10 @@ def _ssl_context():
 
 
 class AzureClient:
-    def __init__(self, tokens, subscription_id=None, opener=None, sleep=time.sleep):
+    def __init__(self, tokens, subscription_id=None, opener=None, sleep=time.sleep, app_settings=True):
+        """app_settings=False: never ask for app settings or connection strings, whose answers hold secret values."""
         self.tokens = tokens
+        self.app_settings = app_settings
         self._subscription_id = subscription_id
         self._opener = opener or urllib.request.build_opener(
             urllib.request.HTTPSHandler(context=_ssl_context()), _NoRedirect())
@@ -135,6 +138,8 @@ class AzureClient:
         path = urllib.parse.unquote(urllib.parse.urlsplit(url).path)
         if method != 'GET' and not (method == 'POST' and any(rx.fullmatch(path) for rx in READ_POSTS)):
             raise NotReadOnly(f'Refused: {method} {path} is not a read')
+        if not self.app_settings and APP_SETTINGS.fullmatch(path):
+            raise NotReadOnly('Refused: app settings are turned off for this audit')
         for attempt in range(attempts):
             headers = {'Authorization': 'Bearer ' + self.tokens.token(ARM), 'Accept': 'application/json, */*',
                        'User-Agent': 'apptrace-for-cloud'}

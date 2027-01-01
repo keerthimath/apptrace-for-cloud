@@ -155,6 +155,7 @@ LISTS = {  # path -> items of a list
                        {'id': f'/subscriptions/{OTHER_SUB}', 'subscriptionId': OTHER_SUB, 'displayName': 'Contoso Hub',
                         'state': 'Enabled', 'tenantId': 'tenant'}],
     f'{_S}/resourcegroups': GROUPS,
+    f'{_S}/providers/Microsoft.Authorization/permissions': [{'actions': ['*/read'], 'notActions': []}],
     f'{_S}/providers/Microsoft.Authorization/roleAssignments': [
         _role('ra1', 'principal-prod', KV_USER, KV), _role('ra2', 'principal-uai', BLOB_READER, STORAGE_PROD),
         _role('ra3', 'someone', BLOB_READER, _S)],

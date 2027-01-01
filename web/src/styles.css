@@ -351,6 +351,7 @@ a.dest:hover { border-color: var(--accent); }
 .dest .go { color: var(--accent); font-weight: 500; font-size: 13.5px; }
 .dest dl { font-size: 13px; }
 .notice { padding: 12px 16px; border-radius: 8px; font-size: 13.5px; }
+.notice.info { background: var(--surface); border: 1px solid var(--line); color: var(--ink); }
 .notice.warn { background: var(--warn-soft); color: var(--warn); }
 .notice.good { background: var(--good-soft); color: var(--good); }
 .notice.bad { background: var(--bad-soft); color: var(--bad); }

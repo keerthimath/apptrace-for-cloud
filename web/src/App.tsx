@@ -110,7 +110,7 @@ export function App() {
     }).catch(e => {
       if (cancelled) return;
       if (e instanceof NotSignedIn) { location.href = `/login?next=${encodeURIComponent(location.pathname)}`; return; }
-      setState({ status: 'error', message: e.message === 'not-found' ? 'No audit yet. Run one from Settings.' : String(e.message || e) });
+      setState({ status: 'error', message: e.message === 'not-found' ? 'No audit yet. Run one from Home.' : String(e.message || e) });
     });
     return () => { cancelled = true; };
   }, [page]);
@@ -124,7 +124,7 @@ export function App() {
     return <main className="wrap"><div className="notice warn">This audit has no All resources data.</div></main>;
   }
   return (
-    <Shell header={header} active={shown} hasApp={hasApp}>
+    <Shell header={header} active={shown} hasApp={hasApp} access={(shown === 'all' ? state.all : state.app)?.access}>
       {shown === 'all' && <AllPage data={state.all!} />}
       {shown === 'app' && <AppPage data={state.app!} />}
       {shown === 'map' && <MapPage data={state.app!} />}

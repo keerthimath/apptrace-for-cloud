@@ -19,7 +19,6 @@ Run: python3 src/web_server.py [port]
 """
 
 import html
-import importlib.util
 import json
 import os
 import re
@@ -48,6 +47,7 @@ from dashboard_ui import (AUDIT_DIR_PATTERN, CONFIG_FILE, DEFAULT_CONFIG, ROOT, 
                           audit_time, find_latest_audit, load_config, names, page, record_settings, settings_for_audit,
                           BRAND, CSS, FAVICON, FONTS, LOGO_SVG, THEME_HEAD_JS)
 from resource_details import load_resources
+from web_data import ALL_GENERATOR as _all_generator, APP_GENERATOR as _app_generator, DATA_FILES
 
 app = Flask(__name__)
 app.secret_key = admin.session_secret()  # signs the login cookie; kept in config/server.json
@@ -67,15 +67,6 @@ FORM_FIELDS = [('organization', 'displayName'), ('subscription', 'displayName'),
                ('application', 'select')]
 
 
-def _load_generator(filename):
-    spec = importlib.util.spec_from_file_location(filename[:-3].replace('-', '_'), Path(__file__).with_name(filename))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_all_generator = _load_generator('generate-dashboard-generic.py')
-_app_generator = _load_generator('generate-app-dashboard-generic.py')
 _regenerate_lock = threading.Lock()
 limiter = admin.FailureLimiter()
 runner = admin.AuditRunner()
@@ -1051,7 +1042,6 @@ def subscriptions():
     return jsonify({'subscriptions': [{'name': s['name'], 'isDefault': bool(s.get('isDefault'))} for s in SUBSCRIPTION_CACHE['data']]})
 
 
-DATA_FILES = {'all': 'dashboard-data.json', 'app': 'app-data.json'}
 WEB_DIST = ROOT / 'web' / 'dist'  # the React dashboards, built with `npm run build` in web/
 
 

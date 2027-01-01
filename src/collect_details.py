@@ -60,13 +60,21 @@ DIAGNOSTIC_TYPES = {
 }
 
 
+QUIET = False  # hosted mode: what an audit finds must not reach the server's log, which others can read
+
+
+def say(*args, **kwargs):
+    if not QUIET:
+        print(*args, **kwargs)
+
+
 def attempt(call, *args, what=None, **kwargs):
     """The result of a call to Azure, or None if it fails. what: names it in the message printed about a failure."""
     try:
         return call(*args, **kwargs)
     except AzureError as e:
         if what:
-            print(f'   ! {what}: {e}', file=sys.stderr)
+            say(f'   ! {what}: {e}', file=sys.stderr)
         return None
 
 
@@ -92,14 +100,16 @@ def pmap(fn, items):
 def collect_app_config(client, audit, resources):
     sites = [r for r in resources if r.get('type', '').lower() == 'microsoft.web/sites']
     matcher = NameMatcher(r['name'] for r in resources)
-    print(f'Collecting app settings for {len(sites)} web and function apps (values are not saved)...')
+    say(f'Collecting app settings for {len(sites)} web and function apps (values are not saved)...')
 
     def config_list(site, kind, denied):
         """App settings or connection strings as {name: value}, or None if they can't be read."""
+        if not client.app_settings:
+            return None
         try:
             return (client.post(f"{site['id']}/config/{kind}/list", '2023-12-01') or {}).get('properties') or {}
         except AzureError as e:
-            print(f"   ! {site['name']} {kind}: {e}", file=sys.stderr)
+            say(f"   ! {site['name']} {kind}: {e}", file=sys.stderr)
             if e.denied:
                 denied.add(e.denied)
             return None
@@ -124,6 +134,7 @@ def collect_app_config(client, audit, resources):
                 'healthCheckPath', 'numberOfWorkers', 'remoteDebuggingEnabled')},
             'allowedInbound': len(cfg.get('ipSecurityRestrictions') or []),
             'deniedActions': sorted(denied),
+            **({} if client.app_settings else {'settingsOff': True}),
         }
 
     save(audit / '02-compute' / 'app-config.json', pmap(one, sites))
@@ -150,14 +161,14 @@ def collect_subscriptions(client, audit):
 
 def collect_resource_graph(client, audit):
     """Every resource with its properties, as {lowercase ID: record}, or None when Resource Graph isn't available."""
-    print('Collecting all resources with their properties from Azure Resource Graph...')
+    say('Collecting all resources with their properties from Azure Resource Graph...')
     rows = attempt(client.graph, 'Resources | project id, name, type, kind, location, resourceGroup, sku, tags, identity, '
                                  'managedBy, properties', what='Resource Graph (falling back to one call per resource)')
     if rows is None:
         return None
     graph = {r['id'].lower(): scrub(r) for r in rows if r.get('id')}
     save(audit / '01-overview' / 'resource-graph.json', list(graph.values()))
-    print(f'   {len(rows)} resources')
+    say(f'   {len(rows)} resources')
     return graph
 
 
@@ -169,7 +180,7 @@ def of_type(graph, rtype):
 
 
 def collect_defender(client, audit):
-    print('Collecting Defender for Cloud secure score and recommendations...')
+    say('Collecting Defender for Cloud secure score and recommendations...')
     score = attempt(client.graph, "securityresources | where type == 'microsoft.security/securescores' "
                         "| project name, score = properties.score") or []
     assessments = attempt(
@@ -184,7 +195,7 @@ def collect_defender(client, audit):
         return
     main = next((s['score'] for s in score if s.get('name') == 'ascScore'), score[0]['score'] if score else None)
     save(audit / '07-monitoring' / 'defender.json', {'secureScore': main, 'assessments': assessments})
-    print(f"   secure score {round((main or {}).get('percentage', 0) * 100)}%, {len(assessments)} unhealthy recommendations")
+    say(f"   secure score {round((main or {}).get('percentage', 0) * 100)}%, {len(assessments)} unhealthy recommendations")
 
 
 def policy_states(client):
@@ -198,7 +209,7 @@ def policy_states(client):
 
 
 def collect_policy(client, audit):
-    print('Collecting Azure Policy non-compliant resources...')
+    say('Collecting Azure Policy non-compliant resources...')
     states = attempt(policy_states, client, what='Policy data')
     if states is None:
         return
@@ -216,7 +227,7 @@ def collect_policy(client, audit):
             'assignment': names.get(s.get('assignmentId')) or s.get('assignment'),
             'effect': s.get('effect')} for s in states]
     save(audit / '07-monitoring' / 'policy.json', {'nonCompliant': out})
-    print(f"   {len(out)} non-compliant policy states on {len({o['resourceId'] for o in out})} resources")
+    say(f"   {len(out)} non-compliant policy states on {len({o['resourceId'] for o in out})} resources")
 
 
 def collect_key_vaults(client, audit, resources, graph):
@@ -225,7 +236,7 @@ def collect_key_vaults(client, audit, resources, graph):
         save(audit / '06-security' / 'key-vaults.json', found)
         return
     vaults = [r for r in resources if r.get('type', '').lower() == 'microsoft.keyvault/vaults']
-    print(f'Collecting details for {len(vaults)} Key Vaults...')
+    say(f'Collecting details for {len(vaults)} Key Vaults...')
     details = pmap(lambda v: attempt(client.get, v['id'], '2023-07-01', what=v['name']), vaults)
     save(audit / '06-security' / 'key-vaults.json', [d or v for d, v in zip(details, vaults)])
 
@@ -236,7 +247,7 @@ def collect_databricks(client, audit, resources, graph):
         save(audit / '09-databricks' / 'databricks-workspaces.json', found)
         return
     workspaces = [r for r in resources if r.get('type', '').lower() == 'microsoft.databricks/workspaces']
-    print(f'Collecting details for {len(workspaces)} Databricks workspaces...')
+    say(f'Collecting details for {len(workspaces)} Databricks workspaces...')
     details = pmap(lambda w: attempt(client.get, w['id'], '2023-02-01', what=w['name']), workspaces)
     save(audit / '09-databricks' / 'databricks-workspaces.json', [d or w for d, w in zip(details, workspaces)])
 
@@ -399,7 +410,7 @@ def collect_databricks_components(client, audit):
     workspaces = [w for w in json.loads((audit / '09-databricks' / 'databricks-workspaces.json').read_text())
                   if (w.get('properties') or {}).get('workspaceUrl')] \
         if (audit / '09-databricks' / 'databricks-workspaces.json').exists() else []
-    print(f'Collecting components inside {len(workspaces)} Databricks workspaces...')
+    say(f'Collecting components inside {len(workspaces)} Databricks workspaces...')
     if not workspaces:
         save(audit / '09-databricks' / 'workspace-components.json', [])
         return
@@ -425,7 +436,7 @@ def collect_databricks_components(client, audit):
         if errors and all(v.get('error', '').startswith(('401', '403', 'unreachable')) for v in entry['sections'].values()):
             entry['error'] = errors[0]
         counts = ', '.join(f"{len(v['items'])} {k}" for k, v in entry['sections'].items() if v['items'])
-        print(f"   {w['name']}: {counts or 'nothing readable'}" + (f" ({len(errors)} sections not readable)" if errors else ''))
+        say(f"   {w['name']}: {counts or 'nothing readable'}" + (f" ({len(errors)} sections not readable)" if errors else ''))
         return entry
 
     save(audit / '09-databricks' / 'workspace-components.json', pmap(one, workspaces))
@@ -433,7 +444,7 @@ def collect_databricks_components(client, audit):
 
 def collect_sql_databases(client, audit, resources):
     servers = [r for r in resources if r.get('type', '').lower() == 'microsoft.sql/servers']
-    print(f'Collecting databases on {len(servers)} SQL servers...')
+    say(f'Collecting databases on {len(servers)} SQL servers...')
     dbs = pmap(lambda s: attempt(client.list, f"{s['id']}/databases", '2021-11-01', what=s['name']) or [], servers)
     save(audit / '04-storage' / 'sql-databases.json', [with_group(flatten(d)) for group in dbs for d in group])
 
@@ -444,7 +455,7 @@ def collect_app_insights(client, audit, resources, graph):
         save(audit / '07-monitoring' / 'app-insights.json', found)
         return
     comps = [r for r in resources if r.get('type', '').lower() == 'microsoft.insights/components']
-    print(f'Collecting {len(comps)} App Insights components...')
+    say(f'Collecting {len(comps)} App Insights components...')
     out = []
     for c in pmap(lambda r: attempt(client.get, r['id'], '2020-02-02', what=r['name']), comps):
         if not c:
@@ -460,7 +471,7 @@ def collect_app_insights(client, audit, resources, graph):
 
 def collect_diagnostic_settings(client, audit, resources):
     targets = [r for r in resources if r.get('type', '').lower() in DIAGNOSTIC_TYPES]
-    print(f'Collecting diagnostic settings for {len(targets)} resources...')
+    say(f'Collecting diagnostic settings for {len(targets)} resources...')
 
     def one(r):
         items = flatten(attempt(client.list, f"{r['id']}/providers/Microsoft.Insights/diagnosticSettings",
@@ -474,7 +485,7 @@ def collect_diagnostic_settings(client, audit, resources):
 
 def collect_deployments(client, audit):
     groups = load(audit / '01-overview' / 'resource-groups.json') or []
-    print(f'Collecting deployment history for {len(groups)} resource groups...')
+    say(f'Collecting deployment history for {len(groups)} resource groups...')
 
     def one(g):
         path = f"/subscriptions/{client.subscription_id}/resourcegroups/{g['name']}/providers/Microsoft.Resources/deployments"
@@ -498,7 +509,7 @@ def collect_apim_backends(client, audit, resources):
     services = [r for r in resources if r.get('type', '').lower() == 'microsoft.apimanagement/service']
     if not services:
         return
-    print(f'Collecting API Management backends ({len(services)} instances)...')
+    say(f'Collecting API Management backends ({len(services)} instances)...')
 
     def one(svc):
         res = attempt(client.list, f"{svc['id']}/backends", APIM_API, what=f"{svc['name']} backends")
@@ -606,7 +617,7 @@ def collect_child_resources(client, audit, resources):
     by_type = {}
     for r in parents:
         by_type.setdefault(r['type'].lower(), []).append(r)
-    print(f'Collecting child resources: {len(plan)} child types across {len({p for p, _ in plan})} resource types...')
+    say(f'Collecting child resources: {len(plan)} child types across {len({p for p, _ in plan})} resource types...')
 
     calls = {'n': 0}
 
@@ -639,7 +650,7 @@ def collect_child_resources(client, audit, resources):
             rows += child_rows(parent, child, api, items)
     rest_jobs = [(r, c, plan[(pt, c)]) for (pt, c) in working for r in by_type[pt][1:]]
     if len(rest_jobs) + calls['n'] > CHILD_CALL_BUDGET:
-        print(f'   ! {len(rest_jobs)} more calls needed; listing the first {CHILD_CALL_BUDGET - calls["n"]}', file=sys.stderr)
+        say(f'   ! {len(rest_jobs)} more calls needed; listing the first {CHILD_CALL_BUDGET - calls["n"]}', file=sys.stderr)
         rest_jobs = rest_jobs[:max(0, CHILD_CALL_BUDGET - calls['n'])]
     for (parent, child, api), items in pmap(list_children, rest_jobs):
         if items:
@@ -662,7 +673,7 @@ def collect_child_resources(client, audit, resources):
     kinds = {}
     for r in rows:
         kinds[r['type'].split('/')[-1]] = kinds.get(r['type'].split('/')[-1], 0) + 1
-    print(f"   {calls['n']} calls, {len(working)} child types answered: "
+    say(f"   {calls['n']} calls, {len(working)} child types answered: "
           + (', '.join(f'{n} {k}' for k, n in sorted(kinds.items(), key=lambda kv: -kv[1])) or 'none found'))
 
 
@@ -718,7 +729,7 @@ def cost_query(client, body):
 
 
 def collect_databricks_billing(client, audit):
-    print('Collecting Databricks cost by serving endpoint and job (Azure billing tags)...')
+    say('Collecting Databricks cost by serving endpoint and job (Azure billing tags)...')
     end = datetime.now(timezone.utc).date()
     start = end - timedelta(days=BILLING_DAYS)
     out = {'from': start.isoformat(), 'to': end.isoformat(), 'currency': None, 'workspaces': {}}
@@ -731,7 +742,7 @@ def collect_databricks_billing(client, audit):
                         'filter': {'dimensions': {'name': 'ResourceType', 'operator': 'In',
                                                   'values': ['microsoft.databricks/workspaces']}}}})
         if rows is None:
-            print('   ! Databricks billing data not available (needs Cost Management Reader)', file=sys.stderr)
+            say('   ! Databricks billing data not available (needs Cost Management Reader)', file=sys.stderr)
             return
         for r in rows:
             ws = str(r.get('ResourceId') or '').lower()
@@ -765,31 +776,31 @@ def collect_databricks_billing(client, audit):
     save(audit / '09-databricks' / 'billing-tags.json', out)
     counts = {t: sum(len(w.get(t) or {}) for w in out['workspaces'].values()) for t in BILLING_TAGS}
     models = {m for w in out['workspaces'].values() for ms in (w.get('models') or {}).values() for m in ms}
-    print(f"   {len(out['workspaces'])} workspaces, {counts['EndpointName']} serving endpoints serving {len(models)} models, "
+    say(f"   {len(out['workspaces'])} workspaces, {counts['EndpointName']} serving endpoints serving {len(models)} models, "
           f"{counts['RunName']} jobs")
 
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     if len(args) != 1:
-        print(__doc__)
-        print('Add --databricks-only, --posture-only or --contents-only to refresh just that part of an existing audit.')
+        say(__doc__)
+        say('Add --databricks-only, --posture-only or --contents-only to refresh just that part of an existing audit.')
         sys.exit(1)
     audit = Path(args[0])
     resources = load(audit / '01-overview' / 'all-resources.json')
     if not resources:
-        print(f'No resources in {audit}/01-overview/all-resources.json; run the list commands first.')
+        say(f'No resources in {audit}/01-overview/all-resources.json; run the list commands first.')
         sys.exit(1)
     ids = {r['id'].split('/')[2].lower() for r in resources if r.get('id', '').lower().startswith('/subscriptions/')}
     if len(ids) != 1:
-        print(f'{audit} should hold one subscription, found {len(ids)}.')
+        say(f'{audit} should hold one subscription, found {len(ids)}.')
         sys.exit(1)
     subscription = ids.pop()  # the audit's own, whatever az is currently set to
     client = AzureClient(CliTokens(subscription), subscription)
     try:
         client.tokens.token()
     except AzureError as e:
-        print(f'Could not sign in to Azure: {e}', file=sys.stderr)
+        say(f'Could not sign in to Azure: {e}', file=sys.stderr)
         sys.exit(1)
     if '--contents-only' in sys.argv:  # model deployments and API routes of an existing audit
         collect_child_resources(client, audit, resources)
@@ -801,20 +812,28 @@ def main():
     collect_all(client, audit, resources, posture_only='--posture-only' in sys.argv)
 
 
-def collect_all(client, audit, resources, posture_only=False):
+def collect_all(client, audit, resources, posture_only=False, progress=lambda step: None):
+    """progress(step) is called before each part, and may raise to stop."""
+    progress('Resource details')
     collect_subscriptions(client, audit)
     graph = collect_resource_graph(client, audit)
+    progress('Defender for Cloud and Policy')
     collect_defender(client, audit)
     collect_policy(client, audit)
     if posture_only:
         return
+    progress('Web and function apps')
     collect_app_config(client, audit, resources)
+    progress('Key Vault and API Management')
     collect_key_vaults(client, audit, resources, graph)
     collect_apim_backends(client, audit, resources)
+    progress('Child resources')
     collect_child_resources(client, audit, resources)
+    progress('Databricks')
     collect_databricks(client, audit, resources, graph)
     collect_databricks_components(client, audit)
     collect_databricks_billing(client, audit)
+    progress('Databases, monitoring and deployments')
     collect_sql_databases(client, audit, resources)
     collect_app_insights(client, audit, resources, graph)
     collect_diagnostic_settings(client, audit, resources)

@@ -133,7 +133,7 @@ export interface Header {
 }
 
 export interface Viewer {
-  role: 'owner' | 'viewer' | null;
+  role: 'owner' | 'viewer' | 'person' | null;
   exports: boolean;
 }
 
@@ -145,6 +145,16 @@ interface PageBase {
   changes: Changes | null;
   list: ResourceList;
   viewer?: Viewer;
+  access?: Access;
+}
+
+// Hosted mode: whose Azure access the report was made with, and until when it is kept.
+export interface Access {
+  by: string;
+  made: string;
+  expires: string;
+  wholeSubscription: boolean;
+  appSettings: boolean;
 }
 
 export interface AllData extends PageBase {
