@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- **Groundwork for a hosted AppTrace** (`src/hosted_*.py`, not usable yet: it has no sign-in). Many people use one
+- **Groundwork for a hosted AppTrace** (`src/hosted_*.py`, not ready for use yet). Many people use one
   server, each audit runs with that person's own Azure access, and only they can see the result. Reports are deleted
-  after 24 hours, app settings are only read when asked for, and each report says whose access it was made with. It is a
+  after 24 hours. Sign-in is with Microsoft Entra ID: no passwords, tokens only in memory, one tenant, and only people
+  given the `AppTrace.User` role. App settings are only read when asked for, and each report says whose access it was made with. It is a
   separate server: passwords, viewer shares, `az login`, repository and Confluence scans aren't part of it.
 - **One Azure client** (`src/azure_client.py`) replaces the separate Azure CLI commands of an audit. `az login` is
   still how you sign in; AppTrace takes the access token from it and calls the management API itself. Audits start

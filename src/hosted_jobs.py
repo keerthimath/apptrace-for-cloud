@@ -17,6 +17,10 @@ class Stopped(Exception):
     """Not an AzureError on purpose: collectors carry on after those, and a stopped audit must not."""
 
 
+class SignedOut(AzureError):
+    """The sign-in an Azure call needs is over."""
+
+
 class Busy(Exception):
     """This person already has an audit, or the queue is full. The message is shown to them."""
 
@@ -60,7 +64,11 @@ class JobTokens:
         self._job.check()
         if resource != ARM:
             raise AzureError('Hosted audits only read Azure itself')
-        return self._tokens.token(resource)
+        try:
+            return self._tokens.token(resource)
+        except SignedOut as e:  # stop the whole audit: carrying on would make a report with parts missing
+            self._job.stop()
+            raise Stopped(f'The audit was stopped. {e}') from None
 
 
 class AuditQueue:

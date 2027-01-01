@@ -92,11 +92,15 @@ refresh();
 '''
 
 
-def _page(title, body, script=''):
+NAV = ('<div class="in tabs"><div class="navlinks"><a href="/">Home</a><a href="/readme">Read me</a>'
+       '<a href="/logout">Sign out</a></div></div>')
+
+
+def _page(title, body, script='', nav=True):
     return f'''<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · AppTrace for Cloud</title>{FAVICON}<script>{THEME_HEAD_JS}</script>{FONTS}<style>{CSS}{STYLE}</style></head><body>
 <nav class="topnav" aria-label="AppTrace"><div class="in"><a class="brand" href="/">{LOGO_SVG}{BRAND}</a></div>
-<div class="in tabs"><div class="navlinks"><a href="/">Home</a><a href="/readme">Read me</a><a href="/logout">Sign out</a></div></div></nav>
+{NAV if nav else ''}</nav>
 <main class="hosted">{body}</main>{f'<script>{script}</script>' if script else ''}</body></html>'''
 
 
@@ -122,6 +126,13 @@ def home_page(person):
   <label class="field">Keywords, separated by commas<input type="text" id="keywords"></label>
   <div class="row"><button class="btn primary" type="submit">Show this application</button></div>
   <div id="appSaved" role="status" hidden></div></form>''', SCRIPT)
+
+
+def message_page(title, text, links):
+    """A page for someone who isn't signed in. text is HTML; links: [(label, address)], the first one stands out."""
+    buttons = ''.join(f'<a class="btn{" primary" if i == 0 else ""}" href="{html.escape(href, quote=True)}">{html.escape(label)}</a>'
+                      for i, (label, href) in enumerate(links))
+    return _page(title, f'<section class="panelbox"><h1>{html.escape(title)}</h1><p>{text}</p><div class="row">{buttons}</div></section>', nav=False)
 
 
 def readme_page(hours):

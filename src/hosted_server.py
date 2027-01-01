@@ -12,9 +12,13 @@ create_app() needs an `auth` object, which supplies the sign-in:
   auth.register(app) adds the sign-in routes; auth.open_paths lists those that work before signing in
 """
 
+import base64
+import hashlib
 import html
 import json
+import os
 import re
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -27,15 +31,23 @@ import collect_inventory
 import graph_export
 import offline_copy
 from azure_client import AzureClient, AzureError
-from dashboard_ui import ROOT, app_configured
+from dashboard_ui import ROOT, THEME_HEAD_JS, app_configured
 from hosted_jobs import Busy, JobTokens
-from hosted_page import home_page, readme_page
+from hosted_page import SCRIPT, home_page, readme_page
 from hosted_store import GUID
 from web_data import APP_GENERATOR, ALL_GENERATOR, DATA_FILES
 
 WEB_DIST = ROOT / 'web' / 'dist'
 VIEW_COOKIE = 'apptrace-view'  # the subscription being viewed; only ever used to pick among the person's own reports
 SWEEP_MINUTES = 10
+
+
+# Pages run AppTrace's own scripts only, load nothing else from outside but Google's fonts, and talk to this server only.
+_hash = lambda script: "'sha256-" + base64.b64encode(hashlib.sha256(script.encode()).digest()).decode() + "'"
+CONTENT_POLICY = '; '.join([
+    "default-src 'none'", f"script-src 'self' {_hash(THEME_HEAD_JS)} {_hash(SCRIPT)}",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com", "font-src 'self' https://fonts.gstatic.com",
+    "img-src 'self' data: blob:", "connect-src 'self'", "form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'"])
 
 
 def clean_application(data):
@@ -102,10 +114,12 @@ def run_audit(store, person, job, tokens, subscription, application, app_setting
         raise
 
 
-def create_app(store, queue, auth, opener=None, sweep=True):
+def create_app(store, queue, auth, opener=None, sweep=True, url=None):
+    """url: this server's own address. Requests that used another one are refused, and https turns on secure cookies."""
     collect_details.QUIET = True
     app = Flask(__name__)
-    app.config.update(MAX_CONTENT_LENGTH=256 * 1024, SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax')
+    app.config.update(MAX_CONTENT_LENGTH=256 * 1024)
+    https, host = bool(url and url.startswith('https:')), url and url.split('://', 1)[1].lower()
     auth.register(app)
     store.sweep(starting=True)
     rebuild = threading.Lock()
@@ -117,15 +131,20 @@ def create_app(store, queue, auth, opener=None, sweep=True):
                 time.sleep(SWEEP_MINUTES * 60)
                 store.sweep()
                 queue.forget_old()
+                getattr(auth, 'prune', lambda: None)()
         threading.Thread(target=sweeper, daemon=True, name='sweep').start()
 
     @app.before_request
     def require_sign_in():
-        if request.path == '/healthz' or request.path in auth.open_paths:
+        if request.path == '/healthz':
+            return None
+        if host and request.host.lower() != host:
+            return error('Wrong address.', 400)
+        if request.path in auth.open_paths:
             return None
         g.person = auth.person()
         if g.person is None:
-            return error('Sign in first.', 401) if request.path.startswith('/api/') else redirect('/signin')
+            return error('Sign in first.', 401) if request.path.startswith('/api/') else redirect('/signin?next=' + request.path)
         # Another website can't send this header or a JSON body, so it can't act for someone who is signed in.
         if request.method not in ('GET', 'HEAD') and (request.headers.get('X-AppTrace') != '1' or not request.is_json):
             return error('This request did not come from AppTrace.', 403)
@@ -134,7 +153,11 @@ def create_app(store, queue, auth, opener=None, sweep=True):
     @app.after_request
     def headers(response):
         response.headers.update({'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
-                                 'Referrer-Policy': 'same-origin'})
+                                 'Referrer-Policy': 'same-origin', 'Cross-Origin-Opener-Policy': 'same-origin'})
+        if not request.path.startswith('/api/offline-copy'):  # a download, which carries its own scripts
+            response.headers['Content-Security-Policy'] = CONTENT_POLICY
+        if https:
+            response.headers['Strict-Transport-Security'] = 'max-age=31536000'
         if not request.path.startswith('/ui/assets/'):
             response.headers['Cache-Control'] = 'no-store'
         return response
@@ -187,7 +210,7 @@ def create_app(store, queue, auth, opener=None, sweep=True):
         response = redirect(target if re.fullmatch(r'/(ui/(all|app|map))?', target) else '/')
         report = labels(store.reports(g.person)).get(request.args.get('subscription', ''))
         if report:
-            response.set_cookie(VIEW_COOKIE, report.subscription_id, samesite='Lax', httponly=True, secure=request.is_secure)
+            response.set_cookie(VIEW_COOKIE, report.subscription_id, samesite='Lax', httponly=True, secure=https)
         return response
 
     # ---- reading the person's own reports
@@ -277,7 +300,7 @@ def create_app(store, queue, auth, opener=None, sweep=True):
         except Busy as e:
             return error(str(e), 409)
         response = jsonify({'status': 'success'})
-        response.set_cookie(VIEW_COOKIE, wanted, samesite='Lax', httponly=True, secure=request.is_secure)
+        response.set_cookie(VIEW_COOKIE, wanted, samesite='Lax', httponly=True, secure=https)
         return response
 
     @app.post('/api/audit/stop')
@@ -306,3 +329,41 @@ def create_app(store, queue, auth, opener=None, sweep=True):
         return jsonify({'status': 'success'})
 
     return app
+
+
+def main():
+    """Start it from environment variables:
+
+      APPTRACE_URL                         its address, e.g. https://apptrace.contoso.example, or http://localhost:8000
+      APPTRACE_TENANT_ID                   the Entra tenant whose people can sign in
+      APPTRACE_CLIENT_ID                   the app registration
+      APPTRACE_MANAGED_IDENTITY_CLIENT_ID  the app's managed identity (not on localhost)
+      APPTRACE_DATA                        folder for reports (default: data/hosted)
+      PORT                                 port to listen on (default: 8000)
+
+    One process only: sign-ins and running audits are in its memory.
+    """
+    from hosted_auth import EntraAuth, Settings
+    from hosted_jobs import AuditQueue
+    from hosted_store import ReportStore
+    env = os.environ.get
+    try:
+        settings = Settings(env('APPTRACE_URL'), env('APPTRACE_TENANT_ID'), env('APPTRACE_CLIENT_ID'),
+                            env('APPTRACE_MANAGED_IDENTITY_CLIENT_ID'))
+    except ValueError as e:
+        print(f'{e}\n\n{main.__doc__}')
+        return 1
+    os.umask(0o077)
+    app = create_app(ReportStore(env('APPTRACE_DATA') or ROOT / 'data' / 'hosted'), AuditQueue(), EntraAuth(settings), url=settings.url)
+    port = int(env('PORT') or 8000)
+    print(f'AppTrace for teams on {settings.url}', flush=True)
+    if settings.local:
+        app.run('127.0.0.1', port, threaded=True)
+    else:
+        import waitress
+        waitress.serve(app, host='0.0.0.0', port=port, threads=16, ident=None)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

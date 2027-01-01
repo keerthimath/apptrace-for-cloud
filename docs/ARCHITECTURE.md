@@ -53,6 +53,7 @@ az login ─► scripts/audit-resources.sh ─► data/audit-YYYYMMDD_HHMMSS/ �
 | `web_server.py` | Flask server: sign-in, roles, settings form, subscription picker, viewer access, connection tests; serves `web/dist` at `/ui/` and the data at `/api/data/` |
 | `web_data.py` | Loads the two generators for both servers |
 | `hosted_server.py` | Hosted mode's own server, for many people. Every route works from the signed-in person and takes no person, folder or audit name. Needs an `auth` object for the sign-in |
+| `hosted_auth.py` | Hosted mode's Entra sign-in with MSAL: sessions and tokens in memory only, one tenant, app role `AppTrace.User` required, managed identity instead of a client secret |
 | `hosted_store.py` | Hosted mode's reports: `<tenant>/<user>/audit-…`, checked against the person on every read, never returned after 24 hours |
 | `hosted_jobs.py` | Hosted mode's audit queue: one per person, two at a time. Every Azure call asks the job for its token, so a stopped job can't make another |
 | `hosted_page.py` | Hosted mode's Home and Read me pages |

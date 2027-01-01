@@ -1,0 +1,4 @@
+# Only for hosted mode (src/hosted_server.py)
+-r requirements.txt
+msal>=1.33,<2
+waitress>=3,<4
