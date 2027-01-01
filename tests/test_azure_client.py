@@ -191,6 +191,8 @@ def test_every_built_in_check_gets_its_field(tmp_path):
     assert 'API key auth enabled' in found['ai-orders-prod']
     assert 'Public IP not attached' in found['pip-orders']  # an unattached IP used to stop the audit
     assert 'Clusters use public IPs' not in found['dbw-orders-prod']
+    assert {'Public network access enabled', 'Local auth enabled', 'TLS below 1.2 allowed'} <= found['payments-db-prod']
+    assert {'TLS below 1.2 allowed', 'Local auth enabled'} <= found['sb-orders-prod'] and not found['eh-orders-prod'] - {'No tags'}
     assert 'Policy: Use TLS 1.2' in found['stordersprod'] and 'Defender: Enable purge protection' in found['kv-orders-prod']
 
 

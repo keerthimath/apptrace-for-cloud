@@ -79,3 +79,19 @@ def test_unattached_public_ip_and_plan_spelling():
     assert ['Attached to', 'nic-1', None] in config and not findings
     for spelling in ('Microsoft.Web/serverFarms', 'Microsoft.Web/serverfarms'):
         assert ['warn', 'Plan hosts no apps'] in describe(spelling, {'numberOfSites': 0})[1]
+
+
+def test_yes_no_settings_are_not_secrets():
+    from azure_refs import scrub_secrets
+    clean, found = scrub_secrets({'enableRbacAuthorization': False, 'authorization': 'Basic abcdefghijklmnopqrstuvwxyz', 'token': 12345})
+    assert clean == {'enableRbacAuthorization': False} and len(found) == 1
+
+
+def test_generic_checks_read_both_layouts_and_every_tls_spelling():
+    from resource_details import describe_generic
+    values = {'publicNetworkAccess': 'Enabled', 'disableLocalAuth': False}
+    flat, nested = describe_generic({'id': 'x', **values}), describe_generic({'id': 'x', 'properties': values})
+    assert flat == nested and [f[1] for f in flat[1]] == ['Public network access enabled', 'Local auth enabled']
+    for tls, weak in (('Tls', True), ('Tls11', True), ('TLS1_0', True), ('1.0', True), ('1.1', True),
+                      ('Tls12', False), ('TLS1_2', False), ('1.2', False), ('1.3', False)):
+        assert bool(describe_generic({'minimumTlsVersion': tls})[1]) is weak, tls

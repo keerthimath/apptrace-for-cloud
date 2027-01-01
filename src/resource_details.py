@@ -344,10 +344,14 @@ def benchmark_catalog():
     return {c: base + MCSB_DOMAINS[c.split('-')[0]] for c in sorted(set(BENCHMARK.values()))}
 
 
+# Azure writes TLS versions as 1.0, TLS1_0 or Tls11, and Cosmos DB's plain "Tls" means 1.0.
+WEAK_TLS = {'', '1', '1.0', '10', '1.1', '11'}
+
+
 def describe_generic(d):
-    """Checks that apply to any resource type, from its Resource Graph properties."""
+    """Checks that apply to any resource type, from its Resource Graph properties or a list file's flat record."""
     config, findings = [], []
-    p = d.get('properties') or {}
+    p = {**d, **(d.get('properties') or {})}
 
     def add(label, value, flag=None, finding=None):
         if value in (None, '', [], {}):
@@ -359,7 +363,7 @@ def describe_generic(d):
     pna = p.get('publicNetworkAccess')
     add('Public network access', pna, 'warn' if pna == 'Enabled' else None, 'Public network access enabled')
     tls = p.get('minimumTlsVersion') or p.get('minimalTlsVersion')
-    add('Minimum TLS', tls, 'warn' if tls and str(tls).replace('TLS', '').replace('_', '.') in ('1.0', '1.1') else None,
+    add('Minimum TLS', tls, 'warn' if tls and str(tls).lower().replace('tls', '').replace('_', '.') in WEAK_TLS else None,
         'TLS below 1.2 allowed')
     if 'disableLocalAuth' in p:
         add('Local (key) auth', 'Disabled' if p['disableLocalAuth'] else 'Enabled',

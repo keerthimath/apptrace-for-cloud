@@ -97,7 +97,7 @@ def scrub_secrets(value, path=''):
                 here = f'{where}.{k}' if where else k
                 if k == 'InstrumentationKey' and isinstance(item, str):
                     out['ikeyHash'] = ikey_hash(item)
-                elif SENSITIVE_KEY_RE.search(k):
+                elif SENSITIVE_KEY_RE.search(k) and not isinstance(item, bool):  # enableRbacAuthorization: true
                     if isinstance(item, str) and len(item.strip()) >= 16 and not EXPRESSION_RE.match(item):
                         kinds = [kind for kind, rx in SECRET_VALUE_PATTERNS if rx.search(item)]
                         found.append({'path': here, 'kind': kinds[0] if kinds else f'{k} value'})

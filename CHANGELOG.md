@@ -9,6 +9,9 @@
   else before fetching a token. The token goes to `management.azure.com` only, and redirects aren't followed.
 - **Partial access works better**: when an account can't list a type over the whole subscription (Reader on one
   resource group), its details come from Azure Resource Graph.
+- Fixed: Cosmos DB, Service Bus and Event Hubs were never checked for public network access, old TLS versions or key
+  sign-in, so **new findings can appear** for them. Cosmos DB's way of writing TLS versions (`Tls11`) is understood.
+- Fixed: a Key Vault's "RBAC authorization" was missing when its details came from Resource Graph.
 - The audit no longer writes `.txt` tables of each list, `openai-resources.json`, or the lists of blob containers,
   queues and topics as text (queues and topics are in `child-resources.json`). Role assignments no longer look up
   people's names in the directory. No dashboard used any of these.

@@ -113,7 +113,7 @@ FULL = [
     _props('rg-orders-prod', 'Microsoft.EventHub/namespaces', 'eh-orders-prod', {
         'minimumTlsVersion': '1.2', 'disableLocalAuth': True}, sku={'name': 'Standard'}),
     _props('rg-shared', 'Microsoft.DocumentDB/databaseAccounts', 'payments-db-prod', {
-        'publicNetworkAccess': 'Enabled', 'disableLocalAuth': False}, kind='GlobalDocumentDB', tags={'application': 'payments'}),
+        'publicNetworkAccess': 'Enabled', 'disableLocalAuth': False, 'minimalTlsVersion': 'Tls11'}, kind='GlobalDocumentDB', tags={'application': 'payments'}),
     _props('rg-orders-prod', 'Microsoft.Databricks/workspaces', 'dbw-orders-prod', {
         'workspaceUrl': '', 'publicNetworkAccess': 'Enabled', 'parameters': {'enableNoPublicIp': {'value': True}},
         'managedResourceGroupId': f'/subscriptions/{SUB}/resourceGroups/rg-dbw-managed'}, sku={'name': 'premium'}),
