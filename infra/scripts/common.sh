@@ -82,7 +82,10 @@ load_settings() {
   SUB_ID=$(az account show --subscription "$SUBSCRIPTION" --query id -o tsv 2>/dev/null) || die "Your account can't see the subscription $SUBSCRIPTION."
 }
 
-app() { az containerapp "$1" --subscription "$SUB_ID" -g "$RESOURCE_GROUP" -n "$NAME" "${@:2}"; }
+app() { # app "show" ..., app "logs show" ...
+  local words; read -r -a words <<< "$1"
+  az containerapp "${words[@]}" --subscription "$SUB_ID" -g "$RESOURCE_GROUP" -n "$NAME" "${@:2}"
+}
 output() { quiet az deployment group show --subscription "$SUB_ID" -g "$RESOURCE_GROUP" -n "$NAME" --query "properties.outputs.$1.value" -o tsv; }
 need_app() { app show -o none 2>/dev/null || die "There is no container app $NAME in $RESOURCE_GROUP."; }
 client_id() { quiet app show --query "properties.template.containers[0].env[?name=='APPTRACE_CLIENT_ID'].value | [0]" -o tsv; }

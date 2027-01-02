@@ -110,6 +110,11 @@ def test_nothing_happens_without_the_word(ops):
             assert done.changes == [], script
 
 
+def test_status_asks_the_cli_in_words_it_knows(ops):
+    done = ops('status.sh', '--logs', facts=[(['containerapp replica list'], '1'), (['containerapp logs show'], 'a log line')])
+    assert done.returncode == 0 and '1 of 1' in done.stdout and 'a log line' in done.stdout, done.stdout + done.stderr
+
+
 def test_deploy_creates_what_is_missing(ops):
     done = ops('deploy.sh', '--image', 'x', answer='deploy\n', facts=[(['group show'], None), (['resource show'], None)])
     assert [c.split(' --')[0] for c in done.changes] == ['group create', 'acr create', 'deployment group create'], done.stderr
