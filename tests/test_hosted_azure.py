@@ -1,6 +1,7 @@
 """Hosted mode's storage, vault and scans: what is sent where, against stand-ins."""
 
 import base64
+import contextlib
 import http.server
 import io
 import json
@@ -284,6 +285,14 @@ def contoso_https(tmp_path, monkeypatch):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert, key)
         s.socket = context.wrap_socket(s.socket, server_side=True)
+        close = s.shutdown_request
+
+        def say_goodbye(connection):  # end TLS properly: git on Linux (GnuTLS) takes anything else for a cut-off answer
+            with contextlib.suppress(OSError, ValueError):
+                connection.settimeout(2)
+                connection.unwrap()
+            close(connection)
+        s.shutdown_request = say_goodbye
         threading.Thread(target=s.serve_forever, daemon=True).start()
         servers.append(s)
         return f'https://git.contoso.example:{s.server_port}'
