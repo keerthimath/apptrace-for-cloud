@@ -114,8 +114,9 @@ def run_audit(store, person, job, tokens, subscription, application, app_setting
         raise
 
 
-def create_app(store, queue, auth, opener=None, sweep=True, url=None):
-    """url: this server's own address. Requests that used another one are refused, and https turns on secure cookies."""
+def create_app(store, queue, auth, opener=None, sweep=True, url=None, sleeps=False):
+    """url: this server's own address. Requests that used another one are refused, and https turns on secure cookies.
+    sleeps: it stops when nobody uses it, and reports go with it. The pages then say so."""
     collect_details.QUIET = True
     app = Flask(__name__)
     app.config.update(MAX_CONTENT_LENGTH=256 * 1024)
@@ -191,11 +192,11 @@ def create_app(store, queue, auth, opener=None, sweep=True, url=None):
 
     @app.get('/')
     def home():
-        return home_page(g.person)
+        return home_page(g.person, sleeps)
 
     @app.get('/readme')
     def readme():
-        return readme_page(store.seconds // 3600)
+        return readme_page(store.seconds // 3600, sleeps)
 
     @app.get('/ui/')
     @app.get('/ui/<path:path>')
@@ -339,6 +340,7 @@ def main():
       APPTRACE_CLIENT_ID                   the app registration
       APPTRACE_MANAGED_IDENTITY_CLIENT_ID  the app's managed identity (not on localhost)
       APPTRACE_DATA                        folder for reports (default: data/hosted)
+      APPTRACE_SLEEPS                      set it if the host stops the app when nobody uses it
       PORT                                 port to listen on (default: 8000)
 
     One process only: sign-ins and running audits are in its memory.
@@ -354,7 +356,8 @@ def main():
         print(f'{e}\n\n{main.__doc__}')
         return 1
     os.umask(0o077)
-    app = create_app(ReportStore(env('APPTRACE_DATA') or ROOT / 'data' / 'hosted'), AuditQueue(), EntraAuth(settings), url=settings.url)
+    app = create_app(ReportStore(env('APPTRACE_DATA') or ROOT / 'data' / 'hosted'), AuditQueue(), EntraAuth(settings), url=settings.url,
+                     sleeps=bool(env('APPTRACE_SLEEPS')))
     port = int(env('PORT') or 8000)
     print(f'AppTrace for teams on {settings.url}', flush=True)
     if settings.local:

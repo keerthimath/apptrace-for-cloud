@@ -148,7 +148,7 @@ export function AccessNote({ access }: { access?: Access }) {
     <div className="wrap" style={{ paddingBottom: 0 }}>
       <div className={`notice ${access.wholeSubscription ? 'info' : 'warn'}`}>
         Made with {access.by}'s Azure access on {when(access.made)}.
-        {!isOffline() && <> Deleted {when(access.expires)}.</>}
+        {!isOffline() && <> Deleted by {when(access.expires)}.</>}
         {!access.wholeSubscription && <> It covers only what that account can read in this subscription, so resources may be
           missing, and so may roles granted on the whole subscription.</>}
         {!access.appSettings && <> App settings were not read.</>}

@@ -417,3 +417,11 @@ def test_home_page_escapes_the_name(site):
 
 def test_state_is_plain_json(both):
     assert json.loads(both.get(ALICE, '/api/state').get_data())['report']['resources'] > 10
+
+
+def test_people_are_told_when_the_service_stops_by_itself(site):
+    assert '30 minutes without use' not in site.get(ALICE, '/').get_data(as_text=True)
+    app = hosted_server.create_app(site.store, site.queue, site.auth, site.azure, sweep=False, sleeps=True)
+    for path in ('/', '/readme'):
+        page = app.test_client().get(path, headers={'X-Test-Person': ALICE.id + ALICE.tenant}).get_data(as_text=True)
+        assert '30 minutes without use' in page and 'offline copy' in page

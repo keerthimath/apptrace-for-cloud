@@ -4,11 +4,11 @@
 
 extension microsoftGraphV1
 
-@description('Where to run it.')
-param location string = resourceGroup().location
-
-@description('The container registry in this resource group that holds the image.')
+@description('The container registry that holds the image.')
 param registryName string
+
+@description('The resource group of that registry.')
+param registryResourceGroup string = resourceGroup().name
 
 @description('The image in that registry, with its tag.')
 param image string
@@ -17,7 +17,20 @@ param image string
 @minLength(1)
 param people string[]
 
-@description('Private address: the ID of an empty subnet, /27 or larger, delegated to Microsoft.App/environments. Leave it empty for a public address.')
+@description('A Container Apps environment you already have: its resource ID. Empty: a new one is created.')
+param environmentId string = ''
+
+@description('Where to run it. Must be the region of environmentId, if you give one.')
+param location string = resourceGroup().location
+
+@description('true: always running, so sign-ins and reports last. false: it stops after 30 minutes without use, which costs nothing but signs everyone out and deletes their reports.')
+param alwaysOn bool = false
+
+@description('Processor cores. Memory is twice as many GiB.')
+@sys.allowed(['0.25', '0.5', '1.0'])
+param cores string = '0.25'
+
+@description('New environment only. Private address: the ID of an empty subnet, /27 or larger, delegated to Microsoft.App/environments. Leave it empty for a public address.')
 param subnetId string = ''
 
 @description('Public address: the only IP ranges that can reach it, such as 203.0.113.7/32.')
@@ -26,33 +39,35 @@ param allowedIps string[] = []
 @description('Approve the permission to read Azure as the signed-in person for everyone who can sign in. Needs an Entra admin. Otherwise each person is asked, if your tenant lets them approve it.')
 param approveForEveryone bool = false
 
-@description('Log Analytics workspace for the log: who signed in (by ID), and errors. Empty: only the live log stream.')
+@description('New environment only. Log Analytics workspace for the log: who signed in (by ID), and errors. Empty: only the live log stream.')
 param logWorkspaceId string = ''
 
-var private = !empty(subnetId)
+var shared = !empty(environmentId)
+var private = !shared && !empty(subnetId)
 var ips = private || !empty(allowedIps) ? allowedIps : fail('Give subnetId for a private address, or allowedIps for a public one.')
 var suffix = uniqueString(resourceGroup().id)
 var roleId = guid(resourceGroup().id, 'AppTrace.User')
 var azureApiId = '797f4846-ba00-4fd7-ba43-dac1f8f63013' // Azure Service Management
 var userImpersonation = '41094075-9dad-400e-a0bd-54e686782033'
-var acrPull = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')
+var memory = { '0.25': '0.5Gi', '0.5': '1Gi', '1.0': '2Gi' }
 
 resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: 'id-apptrace'
   location: location
 }
 
-resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' existing = {
-  name: registryName
+module pull 'pull.bicep' = {
+  name: 'apptrace-pull'
+  scope: resourceGroup(registryResourceGroup)
+  params: { registryName: registryName, principalId: identity.properties.principalId }
 }
 
-resource pull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(registry.id, identity.id, acrPull)
-  scope: registry
-  properties: { principalId: identity.properties.principalId, principalType: 'ServicePrincipal', roleDefinitionId: acrPull }
+resource existing 'Microsoft.App/managedEnvironments@2025-01-01' existing = if (shared) {
+  name: last(split(environmentId, '/'))
+  scope: resourceGroup(shared ? split(environmentId, '/')[2] : subscription().subscriptionId, shared ? split(environmentId, '/')[4] : resourceGroup().name)
 }
 
-resource environment 'Microsoft.App/managedEnvironments@2024-03-01' = {
+resource environment 'Microsoft.App/managedEnvironments@2025-01-01' = if (!shared) {
   name: 'cae-apptrace'
   location: location
   properties: {
@@ -62,7 +77,7 @@ resource environment 'Microsoft.App/managedEnvironments@2024-03-01' = {
   }
 }
 
-resource logs 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (!empty(logWorkspaceId)) {
+resource logs 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (!shared && !empty(logWorkspaceId)) {
   name: 'apptrace'
   scope: environment
   properties: { workspaceId: logWorkspaceId, logs: [{ category: 'ContainerAppConsoleLogs', enabled: true }] }
@@ -71,11 +86,13 @@ resource logs 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (!
 module dns 'dns.bicep' = if (private) {
   name: 'apptrace-dns'
   params: {
-    zone: environment.properties.defaultDomain
-    ip: environment.properties.staticIp
+    zone: environment!.properties.defaultDomain
+    ip: environment!.properties.staticIp
     networkId: split(subnetId, '/subnets/')[0]
   }
 }
+
+var domain = shared ? existing!.properties.defaultDomain : environment!.properties.defaultDomain
 
 // ---- Entra
 
@@ -83,7 +100,7 @@ resource registration 'Microsoft.Graph/applications@v1.0' = {
   uniqueName: 'apptrace-${suffix}'
   displayName: 'AppTrace'
   signInAudience: 'AzureADMyOrg'
-  web: { redirectUris: ['https://apptrace.${environment.properties.defaultDomain}/signin/callback'] }
+  web: { redirectUris: ['https://apptrace.${domain}/signin/callback'] }
   appRoles: [
     {
       id: roleId
@@ -138,17 +155,16 @@ resource approveSignIn 'Microsoft.Graph/oauth2PermissionGrants@v1.0' = if (appro
 
 // ---- The app
 
-resource app 'Microsoft.App/containerApps@2024-03-01' = {
+resource app 'Microsoft.App/containerApps@2025-01-01' = {
   name: 'apptrace'
   location: location
   identity: { type: 'UserAssigned', userAssignedIdentities: { '${identity.id}': {} } }
-  dependsOn: [pull]
   properties: {
-    environmentId: environment.id
-    workloadProfileName: 'Consumption'
+    environmentId: shared ? environmentId : environment.id
+    workloadProfileName: shared ? null : 'Consumption'
     configuration: {
       activeRevisionsMode: 'Single'
-      registries: [{ server: registry.properties.loginServer, identity: identity.id }]
+      registries: [{ server: pull.outputs.server, identity: identity.id }]
       ingress: {
         external: true // in a private environment this means: reachable from its network
         targetPort: 8000
@@ -160,15 +176,16 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
       }
     }
     template: {
-      // Exactly one copy: sign-ins, tokens and running audits are in its memory, reports on its own disk.
-      scale: { minReplicas: 1, maxReplicas: 1 }
+      // Never more than one copy: sign-ins, tokens and running audits are in its memory, reports on its own disk.
+      scale: { minReplicas: alwaysOn ? 1 : 0, maxReplicas: 1, cooldownPeriod: 1800 }
       containers: [
         {
           name: 'apptrace'
-          image: '${registry.properties.loginServer}/${image}'
-          resources: { cpu: json('0.5'), memory: '1Gi' }
+          image: '${pull.outputs.server}/${image}'
+          resources: { cpu: json(cores), memory: memory[cores] }
           env: [
-            { name: 'APPTRACE_URL', value: 'https://apptrace.${environment.properties.defaultDomain}' }
+            { name: 'APPTRACE_URL', value: 'https://apptrace.${domain}' }
+            { name: 'APPTRACE_SLEEPS', value: alwaysOn ? '' : 'yes' }
             { name: 'APPTRACE_TENANT_ID', value: tenant().tenantId }
             { name: 'APPTRACE_CLIENT_ID', value: registration.appId }
             { name: 'APPTRACE_MANAGED_IDENTITY_CLIENT_ID', value: identity.properties.clientId }
@@ -183,5 +200,5 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
   }
 }
 
-output url string = 'https://apptrace.${environment.properties.defaultDomain}'
+output url string = 'https://apptrace.${domain}'
 output registrationId string = registration.id

@@ -44,7 +44,7 @@ function showReport(r) {
   $('report').hidden = $('appForm').hidden = !r;
   if (!r) { shown = null; return; }
   $('reportTitle').textContent = r.subscription;
-  $('reportText').textContent = `${r.resources} resources, audited ${when(r.created)}. Deleted ${when(r.expires)}.`;
+  $('reportText').textContent = `${r.resources} resources, audited ${when(r.created)}. Deleted by ${when(r.expires)}.`;
   const limits = [];
   if (!r.wholeSubscription) limits.push('It covers only what you have access to in this subscription. Roles granted on the whole subscription may be missing.');
   if (!r.appSettings) limits.push('App settings were not read, so some links may be missing.');
@@ -104,10 +104,13 @@ def _page(title, body, script='', nav=True):
 <main class="hosted">{body}</main>{f'<script>{script}</script>' if script else ''}</body></html>'''
 
 
-def home_page(person):
+SLEEPS = 'AppTrace stops after about 30 minutes without use. That signs you out and deletes your reports, so download an offline copy of any you want to keep.'
+
+
+def home_page(person, sleeps=False):
     who = html.escape(person.email or person.name)
     return _page('Home', f'''
-<div><h1>Your audits</h1><p class="muted">Signed in as {who}. Audits use your own Azure access, and only you can see the results.</p></div>
+<div><h1>Your audits</h1><p class="muted">Signed in as {who}. Audits use your own Azure access, and only you can see the results.</p>{f'<p class="muted">{SLEEPS}</p>' if sleeps else ''}</div>
 <section class="panelbox" aria-labelledby="newTitle"><h2 id="newTitle">New audit</h2>
   <label class="field">Subscription<select id="subscription"></select></label>
   <label class="tick"><input type="checkbox" id="appSettings"><span>Read app settings
@@ -135,14 +138,14 @@ def message_page(title, text, links):
     return _page(title, f'<section class="panelbox"><h1>{html.escape(title)}</h1><p>{text}</p><div class="row">{buttons}</div></section>', nav=False)
 
 
-def readme_page(hours):
+def readme_page(hours, sleeps=False):
     return _page('Read me', f'''
 <div><h1>How this works</h1></div>
 <section class="panelbox"><h2>Your access, your report</h2>
 <p>AppTrace reads Azure as you. You see what your own roles allow, and nothing else. Two people can get different reports for the same application.</p>
 <p>It only reads. It can't change anything in Azure.</p></section>
 <section class="panelbox"><h2>How long reports are kept</h2>
-<p>Reports are deleted after {hours} hours, or when you choose Delete my reports. A restart of the service can delete them sooner.</p></section>
+<p>Reports are deleted after {hours} hours, or when you choose Delete my reports. {SLEEPS if sleeps else 'A restart of the service can delete them sooner.'}</p></section>
 <section class="panelbox"><h2>What can be missing</h2>
 <p>With Reader on a resource group you see that group. Links that lead out of it show as a name only, and roles granted on the whole subscription may not be listed.</p>
 <p>Reader can't read app settings. To include them you need a role such as Website Contributor, and to tick "Read app settings".</p></section>''')
