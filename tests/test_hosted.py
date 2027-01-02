@@ -206,6 +206,14 @@ def test_nothing_in_a_request_can_point_at_someone_else(both):
     assert both.get(BOB, '/api/data/' + f'../{ALICE.id}').status_code == 404
 
 
+def test_a_dashboard_link_without_reports_leads_to_the_first_page(both):
+    assert both.get(ALICE, '/ui/all').status_code == 200
+    both.post(ALICE, '/api/reports/delete', {'all': True})
+    for path in ('/ui/', '/ui/all', '/ui/app', '/ui/map'):
+        r = both.get(ALICE, path)
+        assert (r.status_code, r.headers['Location']) == (302, '/')
+
+
 def test_deleting_and_stopping_only_touch_your_own(both):
     alices = report_ids(both, ALICE)
     both.post(BOB, '/api/reports/delete', {'report': f'../{ALICE.id}/{alices[0]}'})

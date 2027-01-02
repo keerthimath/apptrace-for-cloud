@@ -311,6 +311,8 @@ def create_app(store, queue, auth, people, shares, secrets, opener=None, sweep=T
     def web_ui(path=''):
         if path.startswith('assets/'):
             return send_from_directory(WEB_DIST, path)
+        if not views():  # an old link or tab, after the reports were deleted
+            return redirect('/')
         return send_from_directory(WEB_DIST, 'index.html', max_age=0)
 
     @app.get('/view')

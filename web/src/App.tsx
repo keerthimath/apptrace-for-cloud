@@ -80,6 +80,16 @@ function MapPage({ data }: { data: AppData }) {
   );
 }
 
+// A page that can't be shown still needs a way out.
+function Stuck({ message }: { message: string }) {
+  return (
+    <main className="wrap">
+      <div className="notice warn">{message}</div>
+      {!isOffline() && <p><a href="/">Go to the start page</a></p>}
+    </main>
+  );
+}
+
 export function currentPage(): Page {
   const raw = isOffline() ? location.hash.replace(/^#/, '') : location.pathname.replace(/^\/ui\/?/, '').split('/')[0];
   return raw === 'app' || raw === 'map' ? raw : 'all';
@@ -109,18 +119,18 @@ export function App() {
     }).catch(e => {
       if (cancelled) return;
       if (e instanceof NotSignedIn) { location.href = `/login?next=${encodeURIComponent(location.pathname)}`; return; }
-      setState({ status: 'error', message: e.message === 'not-found' ? 'No audit yet. Run one from the first tab.' : String(e.message || e) });
+      setState({ status: 'error', message: e.message === 'not-found' ? 'There is no report to show here yet.' : String(e.message || e) });
     });
     return () => { cancelled = true; };
   }, [page]);
 
   if (state.status === 'loading') return <main className="wrap"><p className="empty">Loading…</p></main>;
-  if (state.status === 'error') return <main className="wrap"><div className="notice warn">{state.message}</div></main>;
+  if (state.status === 'error') return <Stuck message={state.message} />;
   const header = (state.all || state.app)!.header;
   const hasApp = Boolean(state.app);
   const shown: Page = (page === 'app' || page === 'map') && !hasApp ? 'all' : page;
   if (shown === 'all' && !state.all) {
-    return <main className="wrap"><div className="notice warn">This audit has no Full inventory data.</div></main>;
+    return <Stuck message="This audit has no Full inventory data." />;
   }
   return (
     <Shell header={header} active={shown} hasApp={hasApp} access={(shown === 'all' ? state.all : state.app)?.access}

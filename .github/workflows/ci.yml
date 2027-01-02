@@ -52,7 +52,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -f hosted/Dockerfile -t apptrace-hosted .
+      - run: docker build -f infra/Dockerfile -t apptrace-hosted .
       - name: The image starts, without root and with a read-only disk
         run: |
           id=00000000-0000-0000-0000-000000000000
@@ -62,7 +62,8 @@ jobs:
             -e APPTRACE_STORAGE=https://contoso.blob.core.windows.net/apptrace -e APPTRACE_VAULT=https://contoso.vault.azure.net \
             apptrace-hosted
           curl -sf --retry 10 --retry-delay 1 --retry-all-errors http://localhost:8000/healthz || { docker logs app; exit 1; }
-      - run: az bicep build --file hosted/main.bicep --stdout > /dev/null
+      - run: az bicep build --file infra/main.bicep --stdout > /dev/null
+      - run: shellcheck -x -P infra/scripts infra/scripts/*.sh
 
   secrets:
     name: Secret scan (full history)

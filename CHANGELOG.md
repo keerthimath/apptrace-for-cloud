@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Hosted AppTrace** (`hosted/`, preview: no security review yet). Many people use one server, each audit runs with that
+- **Hosted AppTrace** (`infra/`, preview: no security review yet). Many people use one server, each audit runs with that
   person's own Azure access, and only they can see the result. Sign-in is with Microsoft Entra ID, for people given the
   `AppTrace.User` role. It has the same settings form and dashboards as the local app, kept separately for each person:
   - Reports are kept for 30 days in a storage account, also while the app is stopped. The first tab opens the newest one
@@ -11,6 +11,9 @@
     addresses only, and private networks only where the admin allows the host.
   - Reports of a subscription can be shared by invitation link. Viewers sign in with Microsoft and can only look.
   - App settings are only read when asked for, and each report says whose access it was made with.
+  - `infra/` installs it in Azure, all new or into a resource group, registry, environment, storage account, key vault and app
+    registration you already have. `infra/scripts/` has what Ops needs: configure, check, deploy, status, people, restart,
+    roll back and remove.
 - **Clearer names**: Full inventory (was All resources), Application inventory (was the application's name), Dependency map
   (was App map), Share reports (was Viewer access), and in the settings Application scope, Tag mapping and Documentation.
 - **Security:** links inside a scanned repository are no longer followed, so a repository can't make a scan read files

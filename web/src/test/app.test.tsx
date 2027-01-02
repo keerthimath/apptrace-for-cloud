@@ -53,6 +53,14 @@ describe('Hosted mode', () => {
     expect(note.textContent).not.toMatch(/only what|were not read/);
   });
 
+  it('has a way out when there is no report', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404, json: async () => null }) as unknown as Response));
+    at('/ui/all');
+    render(<App />);
+    expect(await screen.findByText(/no report to show/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: /start page/ }).getAttribute('href')).toBe('/');
+  });
+
   it('offers the offline copy and a page for sharing', async () => {
     serveHosted(); at('/ui/all');
     render(<App />);

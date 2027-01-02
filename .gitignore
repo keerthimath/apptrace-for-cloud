@@ -38,6 +38,8 @@ Thumbs.db
 # Config (local customizations)
 config/config.json
 config/server.json
+infra/*.env
+!infra/settings.example.env
 .env
 
 # Logs

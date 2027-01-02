@@ -61,7 +61,7 @@ az login ─► scripts/audit-resources.sh ─► data/audit-YYYYMMDD_HHMMSS/ �
 | `hosted_jobs.py` | Hosted mode's audit queue: one per person, two at a time. Every Azure call asks the job for its token, so a stopped job can't make another |
 | `hosted_page.py` | Hosted mode's own pages: Reports, New audit, Share reports, invitation, How AppTrace works |
 
-`hosted/` holds hosted mode's container image, Azure template (Bicep) and deployment guide. `.dockerignore` lists what
+`infra/` holds hosted mode's container image, Azure template (Bicep, with a module for each thing that can be new or reused), the scripts to install and run it, and the guide. `.dockerignore` lists what
 may go into the image; everything else, such as `data/`, stays out.
 
 ## Web app (`web/`)
