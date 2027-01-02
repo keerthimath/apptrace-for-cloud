@@ -1,10 +1,10 @@
 """Hosted mode: AppTrace for many people, each seeing only what their own Azure access allows.
 
-This is a separate, smaller server than web_server.py, so what only makes sense on one person's computer (passwords,
-viewer shares, config.json, `az login`, repository and Confluence scans) doesn't exist here at all.
+This is a separate server from web_server.py, so what only makes sense on one person's computer (passwords, config.json,
+`az login`, folders with code) doesn't exist here at all. The settings form and the dashboards are the same.
 
-Every route works from the person who is signed in. No route takes a person, a folder or an audit name: a request can
-only pick among that person's own subscriptions and reports.
+Every route works from the person who is signed in. No route takes a person or a folder: a request can only pick among the
+subscriptions that person can read, their own reports, and the reports someone shared with them.
 
 create_app() needs an `auth` object, which supplies the sign-in:
   auth.person()      the signed-in hosted_store.Person of this request, or None
@@ -21,47 +21,64 @@ import re
 import sys
 import threading
 import time
+from collections import namedtuple
 from datetime import datetime, timezone
 
 from flask import Flask, Response, abort, g, jsonify, redirect, request, send_from_directory
 
+import app_links
 import app_tags
 import collect_details
 import collect_inventory
+import confluence
 import graph_export
+import hosted_scan
 import offline_copy
+import settings_form
 from azure_client import AzureClient, AzureError
-from dashboard_ui import ROOT, THEME_HEAD_JS, app_configured
+from dashboard_ui import ROOT, app_configured, names
 from hosted_jobs import Busy, JobTokens
-from hosted_page import SCRIPT, home_page, readme_page
-from hosted_store import GUID
+from hosted_page import SCRIPTS, audit_page, invite_page, readme_page, reports_page, share_page, view_application
+from hosted_store import GUID, Person
 from web_data import APP_GENERATOR, ALL_GENERATOR, DATA_FILES
 
 WEB_DIST = ROOT / 'web' / 'dist'
-VIEW_COOKIE = 'apptrace-view'  # the subscription being viewed; only ever used to pick among the person's own reports
+VIEW_COOKIE = 'apptrace-view'  # the report being viewed; only ever used to pick among those this person may open
 SWEEP_MINUTES = 10
+WEB_PAGES = r'/(ui/(all|app|map))?'
 
 
 # Pages run AppTrace's own scripts only, load nothing else from outside but Google's fonts, and talk to this server only.
 _hash = lambda script: "'sha256-" + base64.b64encode(hashlib.sha256(script.encode()).digest()).decode() + "'"
 CONTENT_POLICY = '; '.join([
-    "default-src 'none'", f"script-src 'self' {_hash(THEME_HEAD_JS)} {_hash(SCRIPT)}",
+    "default-src 'none'", f"script-src 'self' {' '.join(map(_hash, SCRIPTS))}",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com", "font-src 'self' https://fonts.gstatic.com",
     "img-src 'self' data: blob:", "connect-src 'self'", "form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'"])
 
+# A report as the pages list it. owner: who shared it, or None for the person's own.
+View = namedtuple('View', 'id report owner config name application resources created expires stats whole app_settings')
+FORM_PARTS = ('displayName', 'select', 'tagKeys', 'keywords', 'repositories', 'confluence')
 
-def clean_application(data):
-    """The application part of a person's settings. Anything else in the request is ignored."""
-    data = data if isinstance(data, dict) else {}
+
+def clean_settings(data, subscription):
+    """The settings form's answer, tidied. Only known fields are kept. Raises ValueError with a message for the person."""
+    part = lambda name: data.get(name) if isinstance(data.get(name), dict) else {}
     text = lambda v: re.sub(r'\s+', ' ', str(v or '')).strip()[:100]
-    words = data.get('keywords') if isinstance(data.get('keywords'), list) else []
-    return {'displayName': text(data.get('displayName')), 'select': app_tags.normalize_selection(data.get('select')),
-            'keywords': [w for w in dict.fromkeys(text(w) for w in words[:20]) if len(w) >= 3]}
+    app = {k: v for k, v in part('application').items() if k in FORM_PARTS}
+    try:
+        settings_form.clean_application(app)
+    except (TypeError, AttributeError):
+        raise ValueError('The settings could not be read. Reload the page and try again.') from None
+    words = app.get('keywords') if isinstance(app.get('keywords'), list) else []
+    app.update(displayName=text(app.get('displayName')), keywords=[w for w in dict.fromkeys(text(w) for w in words[:20]) if w])
+    hosted_scan.check_settings(app)
+    return {'organization': {'displayName': text(part('organization').get('displayName'))},
+            'subscription': {**subscription, 'displayName': text(part('subscription').get('displayName'))}, 'application': app}
 
 
 def settings_for(report):
-    return {'organization': {}, 'subscription': {'name': report.subscription, 'displayName': report.subscription},
-            'application': report.meta.get('application') or {}}
+    return report.meta.get('settings') or {'organization': {}, 'subscription': {'id': report.subscription_id, 'name': report.subscription},
+                                           'application': {}}
 
 
 def sees_whole_subscription(client):
@@ -75,11 +92,13 @@ def sees_whole_subscription(client):
 
 
 def write_report(store, report):
-    """The report's pages and exports, each page saying whose access it was made with and until when it's kept."""
+    """The report's pages and exports, each page saying whose access it was made with and until when it's kept.
+    Returns the headline numbers."""
     config, iso = settings_for(report), lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat(timespec='seconds')
-    ALL_GENERATOR.write_dashboard_data(report.path, config)
+    resources = ALL_GENERATOR.write_dashboard_data(report.path, config)
+    stats = {'all': settings_form.dashboard_stats(resources)}
     if app_configured(config):
-        APP_GENERATOR.write_app_files(report.path, config)
+        stats['app'] = settings_form.dashboard_stats(APP_GENERATOR.write_app_files(report.path, config))
     else:
         APP_GENERATOR.remove_app_files(report.path)
     access = {'by': report.meta['by'], 'made': iso(report.created), 'expires': iso(store.expires(report)),
@@ -92,38 +111,46 @@ def write_report(store, report):
             if (page.get('changes') or {}).get('previousTime'):
                 page['changes']['previousTime'] += '+00:00'  # folder names are in UTC here
             path.write_text(json.dumps({**page, 'access': access}, ensure_ascii=False))
+    return stats
 
 
-def run_audit(store, person, job, tokens, subscription, application, app_settings, opener=None):
+def run_audit(store, person, job, tokens, config, app_settings, repo_token=None, wiki_token=None, hosts=(), opener=None):
     """One audit with one person's access. Either a finished report comes out of it, or nothing stays behind."""
-    client = AzureClient(JobTokens(tokens, job), subscription['id'], opener, sleep=job.sleep, app_settings=app_settings)
+    subscription, application = config['subscription'], config['application']
+    job_tokens = JobTokens(tokens, job)
+    client = AzureClient(job_tokens, subscription['id'], opener, sleep=job.sleep, app_settings=app_settings)
     job.progress('Resources and roles')
-    report = store.create(person, subscription['id'], subscription['name'], application=application,
+    report = store.create(person, subscription['id'], subscription['name'], settings=config,
                           appSettings=app_settings, wholeSubscription=sees_whole_subscription(client))
     try:
         log = collect_inventory.Log(report.path, echo=False)
         log(f"Subscription: {subscription['id']}")  # audits are compared by this line, and names can repeat
         resources = collect_inventory.collect(client, report.path, log)
         collect_details.collect_all(client, report.path, resources, progress=job.progress)
+        if application.get('repositories'):
+            job.progress('Code repositories')
+            hosted_scan.Repositories(job_tokens, repo_token, hosts, job).scan(report.path, config)
+        if application.get('confluence'):
+            job.progress('Confluence pages')
+            hosted_scan.scan_wiki(report.path, config, wiki_token, hosts, job)
         job.progress('Building the report')
-        write_report(store, report)
+        stats = write_report(store, report)
         job.check()
-        store.finish(person, report)
+        store.finish(person, report, stats=stats, resources=dict(stats['all'])['Resources'])
     except BaseException:
         store.discard(report)
         raise
 
 
-def create_app(store, queue, auth, opener=None, sweep=True, url=None, sleeps=False):
+def create_app(store, queue, auth, people, shares, secrets, opener=None, sweep=True, url=None, sleeps=False, hosts=()):
     """url: this server's own address. Requests that used another one are refused, and https turns on secure cookies.
-    sleeps: it stops when nobody uses it, and reports go with it. The pages then say so."""
+    sleeps: it stops when nobody uses it; the pages then say so. hosts: private addresses that repositories and wikis may have."""
     collect_details.QUIET = True
     app = Flask(__name__)
     app.config.update(MAX_CONTENT_LENGTH=256 * 1024)
     https, host = bool(url and url.startswith('https:')), url and url.split('://', 1)[1].lower()
     auth.register(app)
     store.sweep(starting=True)
-    rebuild = threading.Lock()
     error = lambda message, status: (jsonify({'status': 'error', 'message': message}), status)
 
     if sweep:
@@ -167,17 +194,69 @@ def create_app(store, queue, auth, opener=None, sweep=True, url=None, sleeps=Fal
         data = request.get_json(silent=True)
         return data if isinstance(data, dict) else {}
 
-    def labels(reports):
-        """{label: report}: the subscription's name, with its ID when the person has two of the same name."""
-        names = [r.subscription for r in reports.values()]
-        return {(r.subscription if names.count(r.subscription) == 1 else f'{r.subscription} ({sid})'): r
-                for sid, r in sorted(reports.items(), key=lambda kv: kv[1].subscription.lower())}
+    def view_of(report, share=None):
+        config, stats = settings_for(report), report.meta.get('stats') or {}
+        return View((share['id'] + '.' if share else '') + report.path.name, report, share and (share['owner']['name'] or share['owner']['email']),
+                    config, names(config)['subscription'], view_application(config), report.meta.get('resources') or 0, report.created,
+                    store.expires(report), stats, bool(report.meta.get('wholeSubscription')), bool(report.meta.get('appSettings')))
+
+    def views():
+        """Every report this person may open, newest first: their own, and those of subscriptions shared with them."""
+        if 'views' not in g:
+            found = [view_of(r) for r in store.reports(g.person)]
+            for share in shares.with_(g.person):
+                owner = Person(share['owner']['tenant'], share['owner']['id'])
+                found += [view_of(r, share) for r in store.reports(owner) if r.subscription_id == share['subscriptionId']]
+            g.views = sorted(found, key=lambda v: v.created, reverse=True)
+        return g.views
 
     def current():
-        """The report being viewed: of the subscription picked, else the newest. None when there is none."""
-        reports = store.reports(g.person)
-        picked = reports.get(request.cookies.get(VIEW_COOKIE) or '')
-        return picked or max(reports.values(), key=lambda r: r.created, default=None)
+        """The report being viewed: the one picked, else their own newest, else the newest shared one. None without any."""
+        picked = next((v for v in views() if v.id == request.cookies.get(VIEW_COOKIE)), None)
+        return picked or next((v for v in views() if not v.owner), None) or next(iter(views()), None)
+
+    def own_report():
+        """The report being viewed, for downloads: only the person's own."""
+        view = current()
+        if not view or view.owner:
+            abort(404)
+        return view.report
+
+    def saved():
+        """What this person last saved: {'config', 'appSettings', 'secrets'}."""
+        return {'config': {}, 'appSettings': False, 'secrets': {}, **people.get(g.person)}
+
+    wiki_host = lambda config: (((config.get('application') or {}).get('confluence') or {}).get('url') or '')[8:].split('/')[0].lower()
+
+    def secret(kind, where=''):
+        name = (saved()['secrets'].get(kind) or {}).get(where)
+        return secrets.get(name) if name else None
+
+    def keep_secret(kind, where, value):
+        """Keep a token (None: forget it). kind: 'repositories' or 'confluence'; where: the wiki's host."""
+        with people.lock:
+            mine = saved()['secrets']
+            old, new = (mine.get(kind) or {}).get(where), secrets.put(value) if value else None
+            kept = {k: v for k, v in (mine.get(kind) or {}).items() if k != where}
+            people.change(g.person, secrets={**mine, kind: {**kept, where: new} if new else kept})
+        if old:
+            secrets.delete(old)
+
+    def typed_token(name):
+        token = str(body().get(name) or '').strip()
+        if len(token) > 4096 or re.search(r'\s', token):
+            raise ValueError('Paste the token on its own, without spaces.')
+        return token
+
+    @app.errorhandler(AzureError)
+    def azure_error(e):
+        return error(str(e), 502) if request.path.startswith('/api/') else (html.escape(str(e)), 502)
+
+    @app.errorhandler(ValueError)
+    def value_error(e):
+        if type(e) is not ValueError or not request.path.startswith('/api/'):
+            raise e
+        return error(str(e), 400)
 
     def subscriptions():
         rows = AzureClient(auth.tokens(), opener=opener).list('/subscriptions', '2022-12-01')
@@ -192,11 +271,40 @@ def create_app(store, queue, auth, opener=None, sweep=True, url=None, sleeps=Fal
 
     @app.get('/')
     def home():
-        return home_page(g.person, sleeps)
+        return reports_page(views(), current(), sleeps)
 
     @app.get('/readme')
     def readme():
-        return readme_page(store.seconds // 3600, sleeps)
+        return readme_page(current(), store.seconds // 86400, secrets.place, sleeps)
+
+    @app.get('/audit')
+    def new_audit():
+        """The settings form, with what this person last saved, or with the settings of the report named by `from`."""
+        mine = saved()
+        config, read = mine['config'], mine['appSettings']
+        source = next((v for v in views() if v.id == request.args.get('from') and not v.owner), None)
+        if source:
+            config, read = source.config, source.app_settings
+        sub = (config.get('subscription') or {}).get('id')
+        report = source or next((v for v in views() if not v.owner and v.report.subscription_id == sub), None)
+        keys = app_tags.tag_keys(config)
+        catalog = {'projects': [], 'applications': [], 'otherKeys': [], 'otherTags': [], 'projectApps': {}, 'suggestions': [], 'keys': keys}
+        if report:
+            index, tagged = app_links.tag_index(report.report.path, keys)
+            catalog = settings_form.tag_catalog(index, [r['id'] for r in tagged], source='audit', subscription=sub)
+        return audit_page(current(), config, catalog, report and report.report.path, read_app_settings=read, token_place=secrets.place,
+                          has_repo_token=bool((mine['secrets'].get('repositories') or {}).get('')),
+                          has_wiki_token=bool((mine['secrets'].get('confluence') or {}).get(wiki_host(config))))
+
+    @app.get('/share')
+    def share():
+        own = {v.report.subscription_id: v.name for v in reversed(views()) if not v.owner}
+        return share_page(current(), own, shares.by(g.person), shares.with_(g.person))
+
+    @app.get('/invite/<token>')
+    def invitation(token):
+        found = shares.invitation(token)
+        return invite_page(found, token, own=bool(found) and (found['owner']['tenant'], found['owner']['id']) == g.person.key)
 
     @app.get('/ui/')
     @app.get('/ui/<path:path>')
@@ -208,10 +316,10 @@ def create_app(store, queue, auth, opener=None, sweep=True, url=None, sleeps=Fal
     @app.get('/view')
     def view():
         target = request.args.get('next', '/')
-        response = redirect(target if re.fullmatch(r'/(ui/(all|app|map))?', target) else '/')
-        report = labels(store.reports(g.person)).get(request.args.get('subscription', ''))
-        if report:
-            response.set_cookie(VIEW_COOKIE, report.subscription_id, samesite='Lax', httponly=True, secure=https)
+        response = redirect(target if re.fullmatch(WEB_PAGES, target) else '/')
+        found = next((v for v in views() if v.id == request.args.get('report')), None)
+        if found:
+            response.set_cookie(VIEW_COOKIE, found.id, samesite='Lax', httponly=True, secure=https)
         return response
 
     # ---- reading the person's own reports
@@ -224,109 +332,164 @@ def create_app(store, queue, auth, opener=None, sweep=True, url=None, sleeps=Fal
 
     @app.get('/api/audits')
     def audits():
-        report, reports = current(), labels(store.reports(g.person))
-        when = lambda r: datetime.fromtimestamp(r.created, timezone.utc).strftime('%-d %b %H:%M UTC')
-        return jsonify({'current': next((n for n, r in reports.items() if report and r.path == report.path), None),
-                        'audits': [{'subscription': n, 'when': when(r)} for n, r in reports.items()]})
+        view = current()
+        return jsonify({'current': view and view.id, 'audits': [
+            {'id': v.id, 'at': v.created, 'subscription': ' · '.join(x for x in (v.name, v.application, v.owner and f'shared by {v.owner}') if x),
+             'when': datetime.fromtimestamp(v.created, timezone.utc).strftime('%-d %b %H:%M UTC')} for v in views()]})
 
     @app.get('/api/data/<kind>')
     def data(kind):
-        report = current()
-        path = report and kind in DATA_FILES and report.path / DATA_FILES[kind]
+        view = current()
+        path = view and kind in DATA_FILES and view.report.path / DATA_FILES[kind]
         if not path or not path.exists():
             return jsonify({'error': 'not found'}), 404
-        return jsonify({**json.loads(path.read_text()), 'viewer': {'role': 'person', 'exports': True}})
+        return jsonify({**json.loads(path.read_text()), 'viewer': {'role': 'viewer' if view.owner else 'person', 'exports': not view.owner, 'hosted': True}})
 
     @app.get('/api/graph/<name>')
     def graph(name):
-        report = current()
-        if name not in graph_export.EXPORT_FILES or not report or not (report.path / name).exists():
+        report = own_report()
+        if name not in graph_export.EXPORT_FILES or not (report.path / name).exists():
             abort(404)
         return send_from_directory(report.path, name, mimetype=graph_export.EXPORT_FILES[name], as_attachment=True)
 
     @app.get('/api/offline-copy')
     def offline():
-        report = current()
-        if not report:
-            abort(404)
         try:
-            page, name = offline_copy.build(report.path)
+            page, name = offline_copy.build(own_report().path)
         except offline_copy.NotBuilt as e:
             return Response(html.escape(str(e)), status=503, mimetype='text/plain')
         return Response(page, mimetype='text/html', headers={'Content-Disposition': f'attachment; filename="{name}"'})
 
-    # ---- making and deleting them
+    @app.post('/api/reports/delete')
+    def delete_reports():
+        """One of the person's own reports, or all of them."""
+        wanted, everything = body().get('report'), body().get('all') is True
+        for v in views():
+            if not v.owner and (everything or v.id == wanted):
+                store.discard(v.report)
+        return jsonify({'status': 'success'})
+
+    # ---- the settings form
 
     @app.get('/api/subscriptions')
     def list_subscriptions():
-        try:
-            return jsonify({'subscriptions': subscriptions()})
-        except AzureError as e:
-            return error(str(e), 502)
+        return jsonify({'subscriptions': subscriptions()})
 
-    @app.get('/api/state')
-    def state():
-        """What the home page shows: the audit in progress, and the report being viewed with its tags to pick an app from."""
-        report, out = current(), {'audit': queue.status(g.person), 'report': None}
-        if report:
-            load = lambda rel: json.loads((report.path / rel).read_text())
-            resources = load('01-overview/all-resources.json')
-            index = app_tags.TagIndex(resources, load('01-overview/resource-groups.json'), app_tags.tag_keys(settings_for(report)))
-            catalog = app_tags.catalog(index, [r['id'] for r in resources if r.get('id')])
-            out['report'] = {
-                'subscription': report.subscription, 'subscriptionId': report.subscription_id, 'resources': len(resources),
-                'created': report.created, 'expires': store.expires(report), 'appSettings': bool(report.meta.get('appSettings')),
-                'wholeSubscription': bool(report.meta.get('wholeSubscription')),
-                'application': report.meta.get('application') or {}, 'hasApp': (report.path / DATA_FILES['app']).exists(),
-                'projects': catalog['projects'], 'applications': catalog['applications']}
-        return jsonify(out)
+    def chosen_subscription(value):
+        """One of the subscriptions this person can read, by ID."""
+        wanted = str(value or '').lower()
+        found = next((s for s in subscriptions() if s['id'] == wanted), None) if GUID.fullmatch(wanted) else None
+        if not found:
+            raise ValueError('Choose a subscription you have access to.')
+        return found
 
-    @app.post('/api/audit')
-    def start_audit():
-        """Audit a subscription with the person's own access."""
-        wanted = str(body().get('subscriptionId') or '').lower()
-        if not GUID.fullmatch(wanted):
-            return error('Choose a subscription.', 400)
+    @app.post('/api/tags')
+    def subscription_tags():
+        """Tag keys and values of a subscription, read live with the person's own access."""
+        sub = chosen_subscription(body().get('subscription'))
+        keys = settings_form.clean_tag_keys(body().get('tagKeys')) or app_tags.tag_keys({})
+        client = AzureClient(auth.tokens(), sub['id'], opener)
+        resources = collect_inventory.list_resources(client)
         try:
-            subscription = next((s for s in subscriptions() if s['id'] == wanted), None)
-        except AzureError as e:
-            return error(str(e), 502)
-        if not subscription:
-            return error('You have no access to that subscription.', 404)
-        last = store.reports(g.person).get(wanted)  # keep the application they picked last time
-        application = (last.meta.get('application') if last else None) or {}
-        person, tokens, app_settings = g.person, auth.tokens(), body().get('appSettings') is True
+            groups = client.list(f"/subscriptions/{sub['id']}/resourcegroups", '2021-04-01')
+        except AzureError:
+            groups = []
+        index = app_tags.TagIndex(resources, groups, keys)
+        return jsonify(settings_form.tag_catalog(index, [r['id'] for r in resources if r.get('id')], source='live',
+                                                 subscription=sub['id'], resources=len(resources)))
+
+    @app.post('/api/repos/test')
+    def test_repositories():
+        application = {'repositories': body().get('repos') or []}
+        settings_form.clean_application(application)
+        hosted_scan.check_settings(application)
+        way_in = hosted_scan.Repositories(auth.tokens(), typed_token('token') or secret('repositories'), hosts)
+        results = [(r, *way_in.check(r)) for r in application['repositories']]
+        return jsonify({'status': 'success', 'results': [{'repo': r['url'], 'ok': ok, 'detail': detail} for r, ok, detail in results]})
+
+    @app.post('/api/confluence/test')
+    def test_confluence():
+        application = {'confluence': {'url': body().get('url')}}
+        settings_form.clean_application(application)
+        hosted_scan.check_settings(application)
+        if not application['confluence']:
+            raise ValueError('Add the wiki address first.')
+        token = typed_token('token') or secret('confluence', wiki_host({'application': application}))
+        if not token:
+            raise ValueError('Paste a personal access token first.')
         try:
-            queue.submit(person, lambda job: run_audit(store, person, job, tokens, subscription, application, app_settings, opener))
+            return jsonify({'status': 'success', 'user': hosted_scan.wiki(application['confluence']['url'], token, hosts, timeout=20).check()})
+        except confluence.ConfluenceError as e:
+            raise ValueError(str(e)) from None
+
+    @app.post('/api/tokens/delete')
+    def forget_token():
+        kind = body().get('kind')
+        for where in list((saved()['secrets'].get(kind) or {}) if kind in ('repositories', 'confluence') else {}):
+            keep_secret(kind, where, None)
+        return jsonify({'status': 'success'})
+
+    @app.post('/api/config')
+    def save_and_audit():
+        """Save the settings and audit the subscription with the person's own access."""
+        data = body()
+        config = clean_settings(data, chosen_subscription((data.get('subscription') or {}).get('name') if isinstance(data.get('subscription'), dict) else None))
+        repo_token, wiki_token, where = typed_token('repoToken'), typed_token('confluenceToken'), wiki_host(config)
+        if wiki_token and not where:
+            raise ValueError('Add the Confluence address before the token.')
+        if queue.busy(g.person):
+            return error('You already have an audit running. Save again when it finishes.', 409)
+        app_settings = data.get('appSettings') is True
+        people.change(g.person, config=config, appSettings=app_settings)
+        if repo_token:
+            keep_secret('repositories', '', repo_token)
+        if wiki_token:
+            keep_secret('confluence', where, wiki_token)
+        application, person, tokens = config['application'], g.person, auth.tokens()
+        repo_token = (repo_token or secret('repositories')) if application.get('repositories') else None
+        wiki_token = (wiki_token or secret('confluence', where)) if where else None
+        try:
+            queue.submit(person, lambda job: run_audit(store, person, job, tokens, config, app_settings, repo_token, wiki_token, hosts, opener))
         except Busy as e:
             return error(str(e), 409)
-        response = jsonify({'status': 'success'})
-        response.set_cookie(VIEW_COOKIE, wanted, samesite='Lax', httponly=True, secure=https)
+        response = jsonify({'status': 'success', 'auditStarted': True})
+        response.delete_cookie(VIEW_COOKIE)  # the new report opens when it's done
         return response
+
+    @app.post('/api/config/reset')
+    def reset_settings():
+        people.change(g.person, config=settings_form.reset(saved()['config']), appSettings=False)
+        return jsonify({'status': 'success'})
+
+    @app.get('/api/audit/status')
+    def audit_status():
+        return jsonify(queue.status(g.person))
 
     @app.post('/api/audit/stop')
     def stop_audit():
         queue.stop(g.person)
         return jsonify({'status': 'success'})
 
-    @app.post('/api/application')
-    def choose_application():
-        """Pick the application in the report being viewed. Uses what the audit already collected; nothing is re-read."""
-        report = current()
-        if not report:
-            return error('Run an audit first.', 404)
-        report = report._replace(meta={**report.meta, 'application': clean_application(body())})
-        try:
-            with rebuild:
-                store.update(report)
-                write_report(store, report)
-        except FileNotFoundError:  # deleted or expired in the meantime
-            return error('That report is gone. Run a new audit.', 404)
-        return jsonify({'status': 'success', 'hasApp': (report.path / DATA_FILES['app']).exists()})
+    # ---- sharing
 
-    @app.post('/api/reports/delete')
-    def delete_reports():
-        store.delete_all(g.person)
+    @app.post('/api/shares')
+    def invite():
+        mine = {v.report.subscription_id: v.name for v in reversed(views()) if not v.owner}
+        wanted = body().get('subscriptionId')
+        if wanted not in mine:
+            raise ValueError('Pick a subscription that has a report.')
+        return jsonify({'status': 'success', 'token': shares.invite(g.person, wanted, mine[wanted])})
+
+    @app.post('/api/shares/accept')
+    def accept():
+        if not shares.accept(str(body().get('token') or ''), g.person):
+            return error('This invitation can’t be used. Ask for a new one.', 404)
+        return jsonify({'status': 'success'})
+
+    @app.post('/api/shares/end')
+    def end_share():
+        if not shares.end(g.person, body().get('id')):
+            return error('That share is already gone.', 404)
         return jsonify({'status': 'success'})
 
     return app
@@ -339,25 +502,36 @@ def main():
       APPTRACE_TENANT_ID                   the Entra tenant whose people can sign in
       APPTRACE_CLIENT_ID                   the app registration
       APPTRACE_MANAGED_IDENTITY_CLIENT_ID  the app's managed identity (not on localhost)
-      APPTRACE_DATA                        folder for reports (default: data/hosted)
+      APPTRACE_STORAGE                     blob container that keeps reports and settings: https://<account>.blob.core.windows.net/<container>
+      APPTRACE_VAULT                       Key Vault that keeps people's tokens: https://<name>.vault.azure.net
+      APPTRACE_HOSTS                       private hosts that repositories and wikis may have, separated by commas
+      APPTRACE_DATA                        folder for working copies (default: data/hosted)
       APPTRACE_SLEEPS                      set it if the host stops the app when nobody uses it
       PORT                                 port to listen on (default: 8000)
 
     One process only: sign-ins and running audits are in its memory.
     """
+    from pathlib import Path
     from hosted_auth import EntraAuth, Settings
+    from hosted_azure import BlobFiles, FolderFiles, IdentityTokens, MemorySecrets, VaultSecrets
     from hosted_jobs import AuditQueue
-    from hosted_store import ReportStore
+    from hosted_store import PeopleSettings, ReportStore, Shares
     env = os.environ.get
     try:
         settings = Settings(env('APPTRACE_URL'), env('APPTRACE_TENANT_ID'), env('APPTRACE_CLIENT_ID'),
                             env('APPTRACE_MANAGED_IDENTITY_CLIENT_ID'))
+        if not settings.local and not (env('APPTRACE_STORAGE') and env('APPTRACE_VAULT')):
+            raise ValueError('APPTRACE_STORAGE and APPTRACE_VAULT are needed unless it runs on localhost')
+        data, identity = Path(env('APPTRACE_DATA') or ROOT / 'data' / 'hosted'), IdentityTokens(settings.managed_identity)
+        files = BlobFiles(env('APPTRACE_STORAGE'), identity) if env('APPTRACE_STORAGE') else FolderFiles(data / 'kept')
+        secrets = VaultSecrets(env('APPTRACE_VAULT'), identity) if env('APPTRACE_VAULT') else MemorySecrets()
     except ValueError as e:
         print(f'{e}\n\n{main.__doc__}')
         return 1
     os.umask(0o077)
-    app = create_app(ReportStore(env('APPTRACE_DATA') or ROOT / 'data' / 'hosted'), AuditQueue(), EntraAuth(settings), url=settings.url,
-                     sleeps=bool(env('APPTRACE_SLEEPS')))
+    hosts = tuple(h.strip().lower() for h in (env('APPTRACE_HOSTS') or '').split(',') if h.strip())
+    app = create_app(ReportStore(data / 'work', files), AuditQueue(), EntraAuth(settings), PeopleSettings(files), Shares(files), secrets,
+                     url=settings.url, sleeps=bool(env('APPTRACE_SLEEPS')), hosts=hosts)
     port = int(env('PORT') or 8000)
     print(f'AppTrace for teams on {settings.url}', flush=True)
     if settings.local:

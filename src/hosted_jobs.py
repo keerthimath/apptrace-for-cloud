@@ -9,8 +9,10 @@ import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 from azure_client import ARM, AzureError
+from repo_scan import AZURE_DEVOPS_RESOURCE
 
 
 class Stopped(Exception):
@@ -55,15 +57,15 @@ class Job:
 
 
 class JobTokens:
-    """A person's tokens, for one job: Azure's management API only, and only while the job runs."""
+    """A person's tokens, for one job: Azure's management API and Azure DevOps only, and only while the job runs."""
 
     def __init__(self, tokens, job):
         self._tokens, self._job = tokens, job
 
     def token(self, resource=ARM):
         self._job.check()
-        if resource != ARM:
-            raise AzureError('Hosted audits only read Azure itself')
+        if resource not in (ARM, AZURE_DEVOPS_RESOURCE):
+            raise AzureError('Hosted audits only read Azure and Azure DevOps')
         try:
             return self._tokens.token(resource)
         except SignedOut as e:  # stop the whole audit: carrying on would make a report with parts missing
@@ -113,7 +115,14 @@ class AuditQueue:
             if not job:
                 return {'state': 'idle'}
             ahead = sum(j.state == 'queued' and j.created < job.created for j in self._jobs.values()) if job.state == 'queued' else 0
-            return {'state': job.state, 'step': job.step, 'message': job.message, 'ahead': ahead}
+            iso = lambda t: t and datetime.fromtimestamp(t, timezone.utc).isoformat(timespec='seconds')
+            return {'state': job.state, 'step': job.step, 'message': job.message, 'ahead': ahead,
+                    'startedAt': iso(job.started), 'finishedAt': iso(job.finished)}
+
+    def busy(self, person):
+        with self._lock:
+            job = self._jobs.get(person.key)
+            return bool(job and job.active)
 
     def stop(self, person):
         with self._lock:

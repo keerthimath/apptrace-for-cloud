@@ -11,6 +11,7 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 APPTRACE_DATA=/reports PORT=8000
 WORKDIR /app
 COPY requirements.txt requirements-hosted.txt ./
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir --root-user-action=ignore -r requirements-hosted.txt \
  && useradd --system --uid 10001 --no-create-home apptrace \
  && install -d -o apptrace -m 700 /reports

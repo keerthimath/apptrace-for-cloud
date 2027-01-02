@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { isOffline } from '../data';
-import type { Access, Header } from '../types';
+import type { Access, Header, Viewer } from '../types';
 import { ViewerAccess } from './ViewerAccess';
 
 export type Page = 'all' | 'app' | 'map';
@@ -87,11 +87,11 @@ function ThemeMenu() {
 }
 
 const OFFLINE_WARNING = 'The offline copy is one HTML file with this subscription\'s whole inventory (every resource, its '
-  + 'settings, findings and tags). It opens without a password. Download it only to share with people who may see all of it.';
+  + 'settings, findings and tags). It opens without signing in. Download it only to share with people who may see all of it.';
 
 interface Me { initials?: string; name?: string; email?: string; role?: string }
 
-function ProfileMenu() {
+function ProfileMenu({ exports }: { exports: boolean }) {
   const [me, setMe] = useState<Me | null>(null);
   const [viewers, setViewers] = useState(false);
   const [open, setOpen, ref] = useMenu();
@@ -106,12 +106,13 @@ function ProfileMenu() {
               title={me.name || me.email || 'Account'} onClick={() => setOpen(!open)}>{me.initials || '?'}</button>
       <div className="menu-pop profile-pop" role="menu" hidden={!open}>
         <div className="who"><b>{me.name || 'Signed in'}</b><span>{(me.role === 'owner' ? 'Owner · ' : '') + (me.email || '')}</span></div>
-        <a role="menuitem" href="/readme">Read me</a>
+        <a role="menuitem" href="/readme">How AppTrace works</a>
         {me.role === 'owner' && <a role="menuitem" href="/">Settings</a>}
         {me.role === 'owner' && (
-          <button type="button" role="menuitem" onClick={() => { setOpen(false); setViewers(true); }}>Viewer access…</button>
+          <button type="button" role="menuitem" onClick={() => { setOpen(false); setViewers(true); }}>Share reports…</button>
         )}
-        {(me.role === 'owner' || me.role === 'person') && (
+        {me.role === 'person' && <a role="menuitem" href="/share">Share reports…</a>}
+        {(me.role === 'owner' || (me.role === 'person' && exports)) && (
           <a role="menuitem" href="/api/offline-copy" onClick={e => { if (!confirm(OFFLINE_WARNING)) e.preventDefault(); }}>
             Download offline copy…
           </a>
@@ -123,9 +124,9 @@ function ProfileMenu() {
   );
 }
 
-interface Audits { current: string | null; audits: { subscription: string; when: string }[] }
+interface Audits { current: string | null; audits: { subscription: string; when: string; id?: string; at?: number }[] }
 
-// Several audited subscriptions: switch between them (the server remembers the choice in a cookie).
+// Several audited subscriptions, or in hosted mode several reports: switch between them (the server remembers the choice in a cookie).
 function SubscriptionPicker({ fallback }: { fallback: string }) {
   const [audits, setAudits] = useState<Audits | null>(null);
   useEffect(() => {
@@ -134,9 +135,16 @@ function SubscriptionPicker({ fallback }: { fallback: string }) {
   }, []);
   if (!audits || audits.audits.length < 2) return <span>· {fallback}</span>;
   return (
-    <select className="audit-pick" aria-label="Subscription to view" value={audits.current || ''}
-            onChange={e => { location.href = `/view?subscription=${encodeURIComponent(e.target.value)}&next=${encodeURIComponent(location.pathname)}`; }}>
-      {audits.audits.map(a => <option key={a.subscription} value={a.subscription}>{a.subscription} · {a.when}</option>)}
+    <select className="audit-pick" aria-label={audits.audits[0].id ? 'Report to view' : 'Subscription to view'} value={audits.current || ''}
+            onChange={e => {
+              const key = audits.audits[0].id ? 'report' : 'subscription';
+              location.href = `/view?${key}=${encodeURIComponent(e.target.value)}&next=${encodeURIComponent(location.pathname)}`;
+            }}>
+      {audits.audits.map(a => (
+        <option key={a.id || a.subscription} value={a.id || a.subscription}>
+          {a.subscription} · {a.at ? new Date(a.at * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : a.when}
+        </option>
+      ))}
     </select>
   );
 }
@@ -157,13 +165,16 @@ export function AccessNote({ access }: { access?: Access }) {
   );
 }
 
-export function Shell({ header, active, hasApp, access, children }: { header: Header; active: Page; hasApp: boolean; access?: Access; children: ReactNode }) {
-  const links: [Page | 'home', string, string][] = [];
-  if (!isOffline()) links.push(['home', 'Home', '/']);
-  links.push(['all', 'All resources', pageHref('all')]);
+interface ShellProps { header: Header; active: Page; hasApp: boolean; access?: Access; viewer?: Viewer; children: ReactNode }
+
+export function Shell({ header, active, hasApp, access, viewer, children }: ShellProps) {
+  const links: [Page | 'home' | 'audit', string, string][] = [];
+  if (!isOffline()) links.push(['home', viewer?.hosted ? 'Reports' : 'Home', '/']);
+  if (!isOffline() && viewer?.hosted) links.push(['audit', 'New audit', '/audit']);
+  links.push(['all', 'Full inventory', pageHref('all')]);
   if (hasApp) {
-    links.push(['app', header.application || 'Application', pageHref('app')]);
-    links.push(['map', 'App map', pageHref('map')]);
+    links.push(['app', 'Application inventory', pageHref('app')]);
+    links.push(['map', 'Dependency map', pageHref('map')]);
   }
   return (
     <>
@@ -172,7 +183,7 @@ export function Shell({ header, active, hasApp, access, children }: { header: He
           <a className="brand" href={pageHref('all')}><Logo /><b>AppTrace</b> <small>for Cloud</small></a>
           <SubscriptionPicker fallback={header.subscription} />
           <ThemeMenu />
-          <ProfileMenu />
+          <ProfileMenu exports={Boolean(viewer?.exports)} />
         </div>
         <div className="in tabs">
           <div className="navlinks">

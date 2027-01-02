@@ -180,17 +180,17 @@ def explain_git_error(url, stderr):
     return (lines[-1] if lines else 'git failed')[:200]
 
 
-def check(entry, pat=None):
+def check(entry, pat=None, env=None, run=subprocess.run, explain=explain_git_error):
     """Can this repository be read? (True, detail) or (False, reason). Lists remote branches; nothing is downloaded."""
     if entry.get('path'):
         return (True, 'folder found') if Path(entry['path']).expanduser().is_dir() else (False, 'Folder not found on the server')
     try:
-        r = subprocess.run(['git', 'ls-remote', '--heads', '--', entry['url']], capture_output=True, text=True,
-                           env=git_env(entry['url'], pat), timeout=60)
+        r = run(['git', 'ls-remote', '--heads', '--', entry['url']], capture_output=True, text=True,
+                env=env or git_env(entry['url'], pat), timeout=60)
     except subprocess.TimeoutExpired:
         return False, 'Timed out after 60 seconds'
     if r.returncode != 0:
-        return False, explain_git_error(entry['url'], r.stderr)
+        return False, explain(entry['url'], r.stderr)
     heads = [l.split('refs/heads/', 1)[1] for l in r.stdout.splitlines() if 'refs/heads/' in l]
     if entry.get('branch') and entry['branch'] not in heads:
         return False, f"Branch {entry['branch']} not found ({len(heads)} branches)"
@@ -236,6 +236,8 @@ def text_files(root, paths=None):
         if paths and not any(rel.as_posix() == p or rel.as_posix().startswith(p + '/') for p in paths):
             continue
         if any(part in SKIP_DIRS for part in rel.parts[:-1]) or not path.is_file():
+            continue
+        if path.is_symlink():  # it could point outside the repository
             continue
         if path.suffix.lower() in SKIP_SUFFIXES or path.name.endswith('.min.js'):
             continue
@@ -285,16 +287,13 @@ def scan_repo(root, label, index, matcher, keywords, paths=None):
     return files, references, unresolved, keyword_files, iac_types, secrets
 
 
-def main():
-    audit = Path(sys.argv[1]) if len(sys.argv) > 1 else find_latest_audit()
-    if not audit or not audit.is_dir():
-        print('No audit directory found.')
-        sys.exit(1)
-    config = settings_for_audit(audit, load_config())
+def scan(audit, config, checkout=checkout, commit=head_commit, say=print):
+    """Scan the configured repositories for the audit's resources and save what was found in its folder.
+    checkout(entry) -> (folder, None) or (None, why not)."""
     app = config.get('application', {})
     entries = [e for e in (clean_entry(x) for x in app.get('repositories') or []) if e]
     if not entries:
-        print('No repositories configured. Add application.repositories to config/config.json.')
+        say('No repositories configured. Add application.repositories to config/config.json.')
         return
 
     def load(rel):
@@ -312,24 +311,32 @@ def main():
            'references': [], 'unresolved': [], 'secrets': []}
     for entry in entries:
         label = repo_label(entry)
-        print(f'Scanning {label}...')
+        say(f'Scanning {label}...')
         root, error = checkout(entry)
         if not root:
             out['repositories'].append({'repo': label, 'error': error or 'Could not read repository'})
             continue
         files, refs, unresolved, kw, iac, secrets = scan_repo(root, label, index, matcher, keywords, entry.get('paths'))
-        out['repositories'].append({'repo': label, 'commit': head_commit(root), 'files': files, 'paths': entry.get('paths') or [],
+        out['repositories'].append({'repo': label, 'commit': commit(root), 'files': files, 'paths': entry.get('paths') or [],
                                     'keywordFiles': dict(kw), 'declaredTypes': dict(iac.most_common())})
         out['references'] += refs
         out['unresolved'] += unresolved
         out['secrets'] += secrets
-        print(f'   {files} files, {len(refs)} references to {len({r["resourceId"] for r in refs})} resources, '
+        say(f'   {files} files, {len(refs)} references to {len({r["resourceId"] for r in refs})} resources, '
               f'{len(unresolved)} unresolved')
 
     dest = audit / '11-repos' / 'repo-scan.json'
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(json.dumps(out, indent=2))
-    print(f'Saved {dest}')
+    say(f'Saved {dest}')
+
+
+def main():
+    audit = Path(sys.argv[1]) if len(sys.argv) > 1 else find_latest_audit()
+    if not audit or not audit.is_dir():
+        print('No audit directory found.')
+        sys.exit(1)
+    scan(audit, settings_for_audit(audit, load_config()))
 
 
 if __name__ == '__main__':

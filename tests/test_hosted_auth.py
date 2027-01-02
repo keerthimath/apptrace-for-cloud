@@ -10,10 +10,12 @@ from flask.testing import FlaskClient
 
 import hosted_auth
 import hosted_server
-from azure_client import AzureError
+from azure_client import ARM, AzureError
 from hosted_auth import REQUIRED_ROLE, EntraAuth, Settings, UserTokens
 from hosted_jobs import AuditQueue, Job, JobTokens, SignedOut, Stopped
-from hosted_store import ReportStore
+from hosted_azure import FolderFiles, MemorySecrets
+from hosted_store import PeopleSettings, ReportStore, Shares
+from repo_scan import AZURE_DEVOPS_RESOURCE
 from tests.fixtures.contoso import SUB
 from tests.test_hosted import ALICE, BOB, TENANT, AzureByToken, Tokens, files
 
@@ -80,7 +82,8 @@ def site(entra, tmp_path, monkeypatch):
     monkeypatch.setattr(hosted_server, 'WEB_DIST', dist)
     monkeypatch.setattr(hosted_server.collect_details, 'QUIET', False)
     auth = EntraAuth(Settings(URL, TENANT, CLIENT, MI), entra.client)
-    app = hosted_server.create_app(ReportStore(tmp_path / 'reports'), AuditQueue(), auth, AzureByToken(), sweep=False, url=URL)
+    app = hosted_server.create_app(ReportStore(tmp_path / 'reports', FolderFiles(tmp_path / 'kept')), AuditQueue(), auth,
+                                   PeopleSettings(FolderFiles(tmp_path / 'kept')), Shares(FolderFiles(tmp_path / 'kept')), MemorySecrets(), AzureByToken(), sweep=False, url=URL)
     app.auth, app.queue, app.root = auth, None, tmp_path / 'reports'
     return app
 
@@ -112,7 +115,7 @@ def sign_in(site, entra, person=ALICE, c=None, path='/signin'):
 
 def wait(c):
     for _ in range(500):
-        s = c.get('/api/state').get_json()['audit']
+        s = c.get('/api/audit/status').get_json()
         if s['state'] not in ('queued', 'running'):
             return s
         time.sleep(.01)
@@ -122,7 +125,7 @@ def wait(c):
 def test_two_people_sign_in_and_audit_as_themselves(site, entra):
     a, b = sign_in(site, entra, ALICE), sign_in(site, entra, BOB)
     for c in (a, b):
-        assert c.post('/api/audit', json={'subscriptionId': SUB}, headers=POST).status_code == 200
+        assert c.post('/api/config', json={'subscription': {'name': SUB}}, headers=POST).status_code == 200
         assert wait(c)['state'] == 'finished'
     assert 'kv-orders-prod' in a.get('/api/data/all').get_data(as_text=True)
     assert 'kv-orders-prod' not in b.get('/api/data/all').get_data(as_text=True)
@@ -231,14 +234,14 @@ def test_an_audit_stops_when_its_sign_in_ends(site, entra, monkeypatch, end):
         return out
     monkeypatch.setattr(hosted_server.collect_inventory, 'collect', halfway)
     c = sign_in(site, entra)
-    c.post('/api/audit', json={'subscriptionId': SUB}, headers=POST)
+    c.post('/api/config', json={'subscription': {'name': SUB}}, headers=POST)
     assert reached.wait(5)
     if end == 'sign out':
         c.get('/logout')
         sign_in(site, entra, ALICE, c)
     else:  # disabled, or access withdrawn: the next renewal fails
         entra.silent = False
-        next(iter(site.auth._sessions.values())).tokens._until = 0
+        next(iter(site.auth._sessions.values())).tokens._tokens.clear()
     go_on.set()
     status = wait(c)
     assert status['state'] == 'failed' and 'stopped' in status['message'].lower()
@@ -265,7 +268,7 @@ def test_tokens_are_renewed_shortly_before_they_end():
     c = Client()
     tokens = UserTokens(c, {})
     assert tokens.token() == tokens.token() == 't1'
-    tokens._until = time.time() + 200
+    tokens._tokens[ARM] = 't1', time.time() + 200
     assert tokens.token() == 't2'
     with pytest.raises(AzureError):
         tokens.token('https://graph.microsoft.com')
@@ -291,7 +294,7 @@ def test_errors_from_microsoft_are_explained_without_echoing_them(site, entra, c
 
 def test_codes_tokens_and_names_stay_out_of_the_log_and_the_disk(site, entra, capfd):
     c = sign_in(site, entra)
-    c.post('/api/audit', json={'subscriptionId': SUB}, headers=POST)
+    c.post('/api/config', json={'subscription': {'name': SUB}}, headers=POST)
     wait(c)
     c.get('/logout')
     out = ''.join(capfd.readouterr())
@@ -356,3 +359,28 @@ def test_real_msal_clients_are_set_up_without_a_secret(monkeypatch):
     assert [m[0] for m in made] == ['public', 'confidential']
     assert all(m[2]['authority'].endswith('/' + TENANT) for m in made)
     assert callable(made[1][2]['client_credential']['client_assertion'])
+
+
+def test_azure_devops_is_a_token_of_its_own_and_optional(site, entra):
+    """Someone without Azure DevOps, or where it wasn't approved, stays signed in and can still read Azure."""
+    asked = []
+
+    class Client:
+        def acquire_token_silent(self, scopes, account):
+            asked.append(scopes)
+            return {'access_token': 'azure', 'expires_in': 3600} if 'management' in scopes[0] else None
+    tokens = UserTokens(Client(), {})
+    with pytest.raises(AzureError, match='access token') as e:
+        tokens.token(AZURE_DEVOPS_RESOURCE)
+    assert not isinstance(e.value, SignedOut) and tokens.token() == 'azure'
+    assert asked == [[AZURE_DEVOPS_RESOURCE + '/user_impersonation'], ['https://management.azure.com/user_impersonation']]
+    with pytest.raises(AzureError):
+        tokens.token('https://vault.azure.net')
+
+
+def test_an_invitation_survives_signing_in(site, entra):
+    c, link = browser(site), '/invite/' + 'x' * 43
+    assert c.get(link).headers['Location'] == '/signin?next=' + link
+    entra.next = claims(ALICE)
+    r = c.get('/signin/callback', query_string={'code': 'x', 'state': start(c, '/signin?next=' + link)})
+    assert r.headers['Location'] == link

@@ -28,8 +28,10 @@ from azure_client import ARM, AzureError
 from hosted_jobs import SignedOut
 from hosted_page import message_page
 from hosted_store import GUID, Person
+from repo_scan import AZURE_DEVOPS_RESOURCE
 
 SCOPES = [ARM + '/user_impersonation']
+DEVOPS_SCOPES = [AZURE_DEVOPS_RESOURCE + '/user_impersonation']  # only asked for when a repository needs it
 REQUIRED_ROLE = 'AppTrace.User'
 SESSION_HOURS, IDLE_HOURS = 10, 2
 FLOW_MINUTES, MAX_FLOWS = 10, 500  # sign-ins that were started and not finished yet
@@ -79,26 +81,30 @@ class UserTokens:
 
     def __init__(self, client, account, touch=lambda: None):
         self._client, self._account, self._touch = client, account, touch
-        self._token, self._until, self._lock = None, 0, threading.Lock()
+        self._tokens, self._lock = {}, threading.Lock()  # {resource: (token, until)}
 
     def token(self, resource=ARM):
-        if resource != ARM:
-            raise AzureError('Hosted audits only read Azure itself')
+        scopes = {ARM: SCOPES, AZURE_DEVOPS_RESOURCE: DEVOPS_SCOPES}.get(resource)
+        if not scopes:
+            raise AzureError('Hosted audits only read Azure and Azure DevOps')
         with self._lock:
             if not self._client:
                 raise SignedOut('You signed out.')
             self._touch()
-            if self._token and self._until - time.time() > 300:
-                return self._token
-            result = self._client.acquire_token_silent(SCOPES, account=self._account) or {}
+            token, until = self._tokens.get(resource, (None, 0))
+            if token and until - time.time() > 300:
+                return token
+            result = self._client.acquire_token_silent(scopes, account=self._account) or {}
             if 'access_token' not in result:
+                if resource != ARM:  # never approved for this app, or the person has no Azure DevOps: the sign-in itself is fine
+                    raise AzureError("AppTrace isn't approved to read Azure DevOps as you. Add an access token instead.")
                 raise SignedOut('Your sign-in ended. Sign in again.')
-            self._token, self._until = result['access_token'], time.time() + int(result.get('expires_in') or 0)
-            return self._token
+            self._tokens[resource] = result['access_token'], time.time() + int(result.get('expires_in') or 0)
+            return result['access_token']
 
     def forget(self):
         with self._lock:
-            client, self._client, self._token = self._client, None, None
+            client, self._client, self._tokens = self._client, None, {}
             if client:
                 client.remove_account(self._account)
 
@@ -118,7 +124,7 @@ class Session:
 
 
 def safe_next(target):
-    return target if re.fullmatch(r'/(ui/(all|app|map)|readme)?', target or '') else '/'
+    return target if re.fullmatch(r'/(ui/(all|app|map)|readme|audit|share|invite/[A-Za-z0-9_-]{43})?', target or '') else '/'
 
 
 class EntraAuth:

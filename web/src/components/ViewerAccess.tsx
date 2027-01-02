@@ -65,7 +65,7 @@ export function ViewerAccess({ onClose }: { onClose: () => void }) {
   return (
     <dialog id="viewerDialog" ref={ref} aria-labelledby="viewerTitle" onClose={onClose}>
       <form onSubmit={e => e.preventDefault()}>
-        <h2 id="viewerTitle">Viewer access</h2>
+        <h2 id="viewerTitle">Share reports</h2>
         <p className="hint">Each shared subscription has its own viewer password, which only views that subscription. Changes need your owner password.</p>
         <input type="password" aria-label="Your owner password" placeholder="Your owner password" autoFocus
                autoComplete="current-password" autoCapitalize="off" autoCorrect="off" spellCheck={false}

@@ -53,20 +53,21 @@ describe('Hosted mode', () => {
     expect(note.textContent).not.toMatch(/only what|were not read/);
   });
 
-  it('offers the offline copy but no viewer access or settings', async () => {
+  it('offers the offline copy and a page for sharing', async () => {
     serveHosted(); at('/ui/all');
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: 'Account' }));
     expect(screen.getByRole('menuitem', { name: /offline copy/ })).toBeTruthy();
-    expect(screen.queryByRole('menuitem', { name: /Viewer access|Settings/ })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: /Share reports/ }).getAttribute('href')).toBe('/share');
+    expect(screen.queryByRole('menuitem', { name: /Settings/ })).toBeNull();
   });
 });
 
-describe('All resources', () => {
+describe('Full inventory', () => {
   it('shows every resource, the findings and the exports for the owner', async () => {
     serve('owner'); at('/ui/all');
     render(<App />);
-    expect(await screen.findByRole('heading', { name: 'All resources', level: 1 })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Full inventory', level: 1 })).toBeTruthy();
     expect(screen.getByText(`${ALL.list.resources.length} resources`)).toBeTruthy();
     expect(screen.getByLabelText(/Export CSV/)).toBeTruthy();
     expect(document.getElementById('findingsCsv')).toBeTruthy();
@@ -75,7 +76,7 @@ describe('All resources', () => {
   it('hides exports from viewers', async () => {
     serve('viewer'); at('/ui/all');
     render(<App />);
-    await screen.findByRole('heading', { name: 'All resources', level: 1 });
+    await screen.findByRole('heading', { name: 'Full inventory', level: 1 });
     expect(screen.queryByLabelText(/Export CSV/)).toBeNull();
     expect(document.getElementById('findingsCsv')).toBeNull();
   });
@@ -83,7 +84,7 @@ describe('All resources', () => {
   it('filters by search and opens a row with its details', async () => {
     serve('owner'); at('/ui/all');
     render(<App />);
-    await screen.findByRole('heading', { name: 'All resources', level: 1 });
+    await screen.findByRole('heading', { name: 'Full inventory', level: 1 });
     fireEvent.change(screen.getByLabelText('Search resources'), { target: { value: 'kv-orders-prod' } });
     expect(screen.getByText(`1 of ${ALL.list.resources.length} resources`)).toBeTruthy();
     const row = screen.getByRole('button', { name: /kv-orders-prod/ });
@@ -108,8 +109,8 @@ describe('Application', () => {
     render(<App />);
     await screen.findByText('How resources are chosen');
     const nav = screen.getByRole('navigation', { name: 'Dashboards' });
-    expect(within(nav).getByRole('link', { name: 'App map' }).getAttribute('href')).toBe('/ui/map');
-    expect(within(nav).getByRole('link', { name: APP.header.application }).getAttribute('aria-current')).toBe('page');
+    expect(within(nav).getByRole('link', { name: 'Dependency map' }).getAttribute('href')).toBe('/ui/map');
+    expect(within(nav).getByRole('link', { name: 'Application inventory' }).getAttribute('aria-current')).toBe('page');
   });
 });
 
@@ -123,7 +124,7 @@ describe('Offline copy', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     const nav = screen.getByRole('navigation', { name: 'Dashboards' });
     expect(within(nav).queryByRole('link', { name: 'Home' })).toBeNull();
-    expect(within(nav).getByRole('link', { name: 'App map' }).getAttribute('href')).toBe('#map');
+    expect(within(nav).getByRole('link', { name: 'Dependency map' }).getAttribute('href')).toBe('#map');
   });
 });
 
@@ -165,7 +166,7 @@ describe('Offline copy download', () => {
   });
 });
 
-describe('Viewer access', () => {
+describe('Share reports', () => {
   function serveViewers() {
     serve('owner');
     const base = globalThis.fetch;
@@ -192,7 +193,7 @@ describe('Viewer access', () => {
     const posts = serveViewers(); at('/ui/all');
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: 'Account' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: /Viewer access/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Share reports/ }));
     expect(await screen.findByText(/Nothing shared yet/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Generate password' }));
@@ -212,13 +213,13 @@ describe('Viewer access', () => {
     expect(posts.at(-1)).toEqual({ action: 'revoke', id: 's1', password: 'owner-pw' });
 
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    expect(screen.queryByRole('heading', { name: 'Viewer access' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Share reports' })).toBeNull();
   });
 
   it('is not offered to viewers', async () => {
     serve('viewer'); at('/ui/all');
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: 'Account' }));
-    expect(screen.queryByRole('menuitem', { name: /Viewer access/ })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: /Share reports/ })).toBeNull();
   });
 });

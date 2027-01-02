@@ -675,6 +675,10 @@ window.copyText = function (text, button, selectEl) {
     });
     $('viewerCopy').addEventListener('click', () => copyText($('viewerNewPw').textContent, $('viewerCopy'), $('viewerNewPw')));
   }
+  const offline = document.querySelector('[data-offline]');
+  if (offline) offline.addEventListener('click', e => {
+    if (!confirm("The offline copy is one HTML file with this subscription's whole inventory. It opens without signing in. Share it only with people who may see all of it.")) e.preventDefault();
+  });
   // Account menu: only when the web server is running, which knows who is signed in to Azure.
   const profile = document.getElementById('profileMenu');
   if (profile && location.protocol.startsWith('http')) {
@@ -706,40 +710,18 @@ FAVICON = ('<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,' + u
 BRAND = '<b>AppTrace</b> <small>for Cloud</small>'
 
 
-def nav_html(active, config, served=True):
-    """Top navigation of the server's own pages (home, read me). The dashboards themselves are the web app at /ui/."""
-    app_name = html.escape(names(config)['application'])
-    links = [('home', 'Home', '/', False), ('all', 'All resources', '/ui/all', False)]
-    if app_configured(config):
-        links.append(('app', app_name, '/ui/app', False))
-        links.append(('map', 'App map', '/ui/map', False))
-    parts = []
-    for key, label, href, hidden in links:
-        attrs = ' aria-current="page"' if key == active else ''
-        if key == 'home':
-            attrs += ' data-home' + (' hidden' if hidden else '')
-        parts.append(f'<a href="{href}"{attrs}>{label}</a>')
-    # Two rows: which subscription (the server adds a picker next to the name), then the pages for it.
-    return f'''<nav class="topnav" aria-label="Dashboards"><div class="in">
-  <a class="brand" href="/ui/all">{LOGO_SVG}{BRAND} <span>· {html.escape(names(config)['subscription'])}</span></a>
-  <div class="theme-menu"><button class="theme-btn" id="themeBtn" type="button" aria-label="Theme" aria-haspopup="menu" aria-expanded="false"></button>
-    <div class="menu-pop theme-pop" id="themePop" role="menu" hidden>
-      <button type="button" role="menuitemradio" data-theme-choice="light">Light</button>
-      <button type="button" role="menuitemradio" data-theme-choice="dark">Dark</button>
-      <button type="button" role="menuitemradio" data-theme-choice="system">Follow the system</button>
-    </div></div>
-  <div class="profile-menu" id="profileMenu" hidden><button class="avatar" id="profileBtn" type="button" aria-label="Account" aria-haspopup="menu" aria-expanded="false"></button>
-    <div class="menu-pop profile-pop" id="profilePop" role="menu" hidden>
-      <div class="who"><b id="profileName">Signed in</b><span id="profileEmail"></span></div>
-      <a role="menuitem" href="/readme">Read me</a>
-      <button type="button" role="menuitem" id="viewerPwItem" hidden>Viewer access…</button>
+LOCAL_ITEMS = '''<a role="menuitem" href="/readme">How AppTrace works</a>
+      <button type="button" role="menuitem" id="viewerPwItem" hidden>Share reports…</button>
       <button type="button" role="menuitem" disabled>Profile settings <small>coming soon</small></button>
       <button type="button" role="menuitem" disabled>Saved views <small>coming soon</small></button>
       <button type="button" role="menuitem" disabled>Notifications <small>coming soon</small></button>
-      <a role="menuitem" href="/logout" class="signout">Sign out</a>
-    </div></div>
-  <dialog id="viewerDialog" aria-labelledby="viewerTitle"><form method="dialog">
-    <h2 id="viewerTitle">Viewer access</h2>
+'''
+HOSTED_ITEMS = '''<a role="menuitem" href="/readme">How AppTrace works</a>
+      <a role="menuitem" href="/share">Share reports…</a>
+      '''
+OFFLINE_ITEM = '<a role="menuitem" href="/api/offline-copy" data-offline>Download offline copy…</a>'
+VIEWER_DIALOG = '''<dialog id="viewerDialog" aria-labelledby="viewerTitle"><form method="dialog">
+    <h2 id="viewerTitle">Share reports</h2>
     <p class="hint">Each shared subscription has its own viewer password, which only views that subscription. Changes need your owner password.</p>
     <input type="password" id="viewerOwnerPw" aria-label="Your owner password" placeholder="Your owner password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false">
     <p class="notice bad" id="viewerError" hidden></p>
@@ -752,10 +734,43 @@ def nav_html(active, config, served=True):
     </div>
     <div class="actions"><button type="submit" class="btn">Close</button></div>
   </form></dialog>
-</div><div class="in tabs"><div class="navlinks">{''.join(parts)}</div></div></nav>'''
+'''
 
 
-def page(title, body, active, config, served=True, scripts=''):
+def nav_html(active, config, served=True, hosted=False, exports=True):
+    """Top navigation of the server's own pages (home, read me). The dashboards themselves are the web app at /ui/."""
+    links = [('home', 'Reports' if hosted else 'Home', '/', False)]
+    if hosted:
+        links.append(('audit', 'New audit', '/audit', False))
+    if config or not hosted:  # hosted without config: this person has no report yet
+        links.append(('all', 'Full inventory', '/ui/all', False))
+    if app_configured(config or {}):
+        links.append(('app', 'Application inventory', '/ui/app', False))
+        links.append(('map', 'Dependency map', '/ui/map', False))
+    parts = []
+    for key, label, href, hidden in links:
+        attrs = ' aria-current="page"' if key == active else ''
+        if key == 'home':
+            attrs += ' data-home' + (' hidden' if hidden else '')
+        parts.append(f'<a href="{href}"{attrs}>{label}</a>')
+    # Two rows: which subscription (the server adds a picker next to the name), then the pages for it.
+    return f'''<nav class="topnav" aria-label="Dashboards"><div class="in">
+  <a class="brand" href="{'/' if hosted else '/ui/all'}">{LOGO_SVG}{BRAND}{f" <span>· {html.escape(names(config)['subscription'])}</span>" if config else ''}</a>
+  <div class="theme-menu"><button class="theme-btn" id="themeBtn" type="button" aria-label="Theme" aria-haspopup="menu" aria-expanded="false"></button>
+    <div class="menu-pop theme-pop" id="themePop" role="menu" hidden>
+      <button type="button" role="menuitemradio" data-theme-choice="light">Light</button>
+      <button type="button" role="menuitemradio" data-theme-choice="dark">Dark</button>
+      <button type="button" role="menuitemradio" data-theme-choice="system">Follow the system</button>
+    </div></div>
+  <div class="profile-menu" id="profileMenu" hidden><button class="avatar" id="profileBtn" type="button" aria-label="Account" aria-haspopup="menu" aria-expanded="false"></button>
+    <div class="menu-pop profile-pop" id="profilePop" role="menu" hidden>
+      <div class="who"><b id="profileName">Signed in</b><span id="profileEmail"></span></div>
+{HOSTED_ITEMS if hosted else LOCAL_ITEMS}{OFFLINE_ITEM if hosted and config and exports else ''}      <a role="menuitem" href="/logout" class="signout">Sign out</a>
+    </div></div>
+{'' if hosted else VIEWER_DIALOG}</div><div class="in tabs"><div class="navlinks">{''.join(parts)}</div></div></nav>'''
+
+
+def page(title, body, active, config, served=True, scripts='', hosted=False, exports=True):
     """Wrap body in the shared document shell."""
     return f'''<!DOCTYPE html>
 <html lang="en">
@@ -769,7 +784,7 @@ def page(title, body, active, config, served=True, scripts=''):
 <style>{CSS}</style>
 </head>
 <body>
-{nav_html(active, config, served)}
+{nav_html(active, config, served, hosted, exports)}
 {body}
 <script>{SHELL_JS}</script>
 {scripts}

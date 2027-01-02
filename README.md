@@ -21,7 +21,7 @@ The idea behind it, and how to try it by hand: [Every Resource Needs a Reason](h
 
 > Not affiliated with or endorsed by Microsoft. "Azure" is a trademark of Microsoft Corporation.
 
-| All resources | Application | App map |
+| Full inventory | Application inventory | Dependency map |
 |---|---|---|
 | [![All resources dashboard](docs/images/all-resources.png)](docs/images/all-resources.png) | [![Application dashboard](docs/images/app-dashboard.png)](docs/images/app-dashboard.png) | [![App map](docs/images/app-map.png)](docs/images/app-map.png) |
 
@@ -29,14 +29,14 @@ The idea behind it, and how to try it by hand: [Every Resource Needs a Reason](h
 
 ## What you get
 
-- **All resources**: every resource with its settings, tags, role assignments and findings: built-in checks
+- **Full inventory**: every resource with its settings, tags, role assignments and findings: built-in checks
   tagged with [Microsoft cloud security benchmark](https://learn.microsoft.com/security/benchmark/azure/) controls,
   Defender for Cloud recommendations and Azure Policy non-compliance. Filter, group, and export the expanded groups
   to CSV or PDF.
-- **Application**: only the app's resources, each with **why it's in the app** (tag, setting, identity, network,
+- **Application inventory**: only the app's resources, each with **why it's in the app** (tag, setting, identity, network,
   deployment, code, docs or name), what changed since the last audit, what the app depends on **outside the
   subscription**, and links between environments (a QA app calling a production API) flagged as findings.
-- **App map**: the app as a diagram, one environment at a time, with cross-environment links drawn in red.
+- **Dependency map**: the app as a diagram, one environment at a time, with cross-environment links drawn in red.
 - **App graph export**: the same graph as `app-graph.json`, `app-graph.graphml` (Gephi, yEd, Neo4j, NetworkX) and
   `app-graph.mmd` (Mermaid, for wikis and pull requests), written next to the app map and downloadable from it by the
   owner. Each resource keeps its evidence; cross-environment links are marked.
@@ -187,7 +187,7 @@ are saved, never code or page text. Secret-looking text is reported by kind and 
 
 ## Sharing with viewers
 
-The owner shares a subscription from the account menu (**Viewer access**). Each shared
+The owner shares a subscription from the account menu (**Share reports**). Each shared
 subscription gets its own generated password, shown once and listed as *subscription (app) – ••••last4* with a
 Revoke button. Viewers see that subscription's dashboards and app map only: no settings, no exports (CSV, PDF, PNG,
 app graph, offline copy). The server refuses the downloads; what is on screen can of course still be read.

@@ -22,7 +22,7 @@ LEGACY_SERVICES = ('apptrace-for-azure-confluence', 'azure-resource-auditor-conf
 URL_RE = re.compile(r'^https?://[A-Za-z0-9.-]+(:\d+)?(/[A-Za-z0-9._~/-]*)?$')
 SPACE_RE = re.compile(r'^[A-Za-z0-9_~-]{1,255}$')
 
-
+MAX_ANSWER_BYTES = 20_000_000
 PAGE_REF_RE = re.compile(r'^(\d{1,20}|https?://\S+)$')
 
 
@@ -96,10 +96,11 @@ def has_token(url):
 class Confluence:
     """GET requests against /rest/api with a Bearer token, following pages and waiting out rate limits."""
 
-    def __init__(self, base, token, timeout=60):
+    def __init__(self, base, token, timeout=60, open=urllib.request.urlopen, sleep=time.sleep):
         self.base = base.rstrip('/')
         self.token = token
         self.timeout = timeout
+        self._open, self._sleep = open, sleep
 
     def get(self, path, params=None, raw=False, attempts=4):
         url = path if path.startswith('http') else self.base + path
@@ -109,12 +110,14 @@ class Confluence:
                                                    'X-Atlassian-Token': 'no-check'})
         for attempt in range(attempts):
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    body = resp.read()
+                with self._open(req, timeout=self.timeout) as resp:
+                    body = resp.read(MAX_ANSWER_BYTES + 1)
+                    if len(body) > MAX_ANSWER_BYTES:
+                        raise ConfluenceError('Confluence sent more than AppTrace reads at once.')
                     return body if raw else json.loads(body or b'null')
             except urllib.error.HTTPError as e:
                 if e.code in (429, 503) and attempt < attempts - 1:
-                    time.sleep(min(int(e.headers.get('Retry-After') or 5 * (attempt + 1)), 60))
+                    self._sleep(min(int(e.headers.get('Retry-After') or 5 * (attempt + 1)), 60))
                     continue
                 raise ConfluenceError(_explain(e.code, url)) from None
             except (urllib.error.URLError, OSError, ValueError) as e:

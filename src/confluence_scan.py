@@ -186,20 +186,13 @@ def load_json(path, default):
         return default
 
 
-def main():
-    audit = Path(sys.argv[1]) if len(sys.argv) > 1 else find_latest_audit()
-    if not audit or not audit.is_dir():
-        print('No audit directory found.')
-        sys.exit(1)
-    config = settings_for_audit(audit, load_config())
+def scan(audit, config, connect=None, cache_file=CACHE_FILE, say=print):
+    """Scan the configured wiki for the audit's resources and save what was found in its folder.
+    connect(address) -> a confluence.Confluence, or None without a token. cache_file: None reads every page again."""
     app = config.get('application', {})
-    try:
-        settings = confluence.clean_settings(app.get('confluence'))
-    except ValueError as e:
-        print(e)
-        sys.exit(1)
+    settings = confluence.clean_settings(app.get('confluence'))
     if not settings:
-        print('No Confluence wiki configured (application.confluence.url).')
+        say('No Confluence wiki configured (application.confluence.url).')
         return
     base = settings['url']
     out = {'scannedAt': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'site': base,
@@ -207,19 +200,24 @@ def main():
     dest = audit / '12-docs' / 'confluence-scan.json'
     dest.parent.mkdir(parents=True, exist_ok=True)
 
-    token = confluence.get_token(base)
-    if not token:
-        out['error'] = 'No access token. Add one under Settings > Confluence.'
-        dest.write_text(json.dumps(out, indent=2))
-        print(out['error'])
-        return
-    client = confluence.Confluence(base, token)
     try:
-        print(f'Confluence: signed in as {client.check()}')
+        client = (connect or local_client)(base)
     except confluence.ConfluenceError as e:
         out['error'] = str(e)
         dest.write_text(json.dumps(out, indent=2))
-        print(out['error'])
+        say(out['error'])
+        return
+    if not client:
+        out['error'] = 'No access token. Add one in the settings, under Documentation (Confluence).'
+        dest.write_text(json.dumps(out, indent=2))
+        say(out['error'])
+        return
+    try:
+        say(f'Confluence: signed in as {client.check()}')
+    except confluence.ConfluenceError as e:
+        out['error'] = str(e)
+        dest.write_text(json.dumps(out, indent=2))
+        say(out['error'])
         return
 
     resources = load_json(audit / '01-overview' / 'all-resources.json', [])
@@ -229,7 +227,7 @@ def main():
     keywords = [k.lower() for k in app.get('keywords', []) if k and len(k) >= 3]
     # A page's cached result is reused while its version and what we look for (names, keywords) are unchanged.
     lookfor = hashlib.sha256(json.dumps([SCANNER_VERSION, sorted(matcher.names), sorted(keywords)]).encode()).hexdigest()[:16]
-    cache = load_json(CACHE_FILE, {})
+    cache = load_json(cache_file, {}) if cache_file else {}
     site_cache = cache.setdefault(base, {})
 
     # Which pages: every page in the listed spaces, plus pages anywhere that mention an app keyword.
@@ -239,10 +237,10 @@ def main():
             listed = [p for p in client.paged('/rest/api/content', {'spaceKey': key, 'type': 'page', 'expand': 'version,space'})]
             out['spaces'].append({'key': key, 'pages': len(listed)})
             pages.update({p['id']: p for p in listed})
-            print(f'   space {key}: {len(listed)} pages')
+            say(f'   space {key}: {len(listed)} pages')
         except confluence.ConfluenceError as e:
             out['spaces'].append({'key': key, 'error': str(e)})
-            print(f'   ! space {key}: {e}')
+            say(f'   ! space {key}: {e}')
     for ref in settings['pages']:
         try:
             pid = confluence.page_id_for(client, ref)
@@ -250,7 +248,7 @@ def main():
         except confluence.ConfluenceError as e:
             msg = 'Page not found, or the token\'s account can\'t see it.' if '(404)' in str(e) else str(e)
             out['listed'].append({'ref': ref, 'error': msg})
-            print(f'   ! page {ref}: {msg}')
+            say(f'   ! page {ref}: {msg}')
             continue
         pages[top['id']] = top
         entry = {'ref': ref, 'id': top['id'], 'title': top.get('title'), 'children': 0}
@@ -261,7 +259,7 @@ def main():
             if error:
                 entry['childError'] = error
         out['listed'].append(entry)
-        print(f"   page {top.get('title')!r}" + (f" and {entry['children']} child pages" if settings['children'] else '')
+        say(f"   page {top.get('title')!r}" + (f" and {entry['children']} child pages" if settings['children'] else '')
               + (f" (child pages: {entry['childError']})" if entry.get('childError') else ''))
     if keywords and settings['search']:
         cql = 'type=page AND (' + ' OR '.join(f'text ~ "{k.replace(chr(34), "")}"' for k in keywords) + ')'
@@ -270,10 +268,10 @@ def main():
                                       max_items=MAX_SEARCH_PAGES))
             out['search'] = {'keywords': keywords, 'pages': len(found), 'capped': len(found) >= MAX_SEARCH_PAGES}
             pages.update({p['id']: p for p in found if p['id'] not in pages})
-            print(f'   keyword search: {len(found)} pages')
+            say(f'   keyword search: {len(found)} pages')
         except confluence.ConfluenceError as e:
             out['search'] = {'keywords': keywords, 'error': str(e)}
-            print(f'   ! keyword search: {e}')
+            say(f'   ! keyword search: {e}')
 
     fetched = 0
     for pid, listed in pages.items():
@@ -303,13 +301,31 @@ def main():
                 out['unresolved'].append({**hit, 'kind': ref['kind'], 'target': index.target_label(ref), 'ref': ref})
     site_cache_ids = set(pages)
     cache[base] = {k: v for k, v in site_cache.items() if k in site_cache_ids}  # forget pages that are gone
-    CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    CACHE_FILE.write_text(json.dumps(cache))
+    if cache_file:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        cache_file.write_text(json.dumps(cache))
     dest.write_text(json.dumps(out, indent=2))
     app_pages = sum(1 for p in out['pages'] if p.get('aboutApp'))
-    print(f'   {len(out["pages"])} pages ({fetched} read, the rest unchanged since last scan), {app_pages} about the app, '
+    say(f'   {len(out["pages"])} pages ({fetched} read, the rest unchanged since last scan), {app_pages} about the app, '
           f'{len({r["resourceId"] for r in out["references"]})} resources mentioned, {len(out["unresolved"])} unresolved')
-    print(f'Saved {dest}')
+    say(f'Saved {dest}')
+
+
+def local_client(address):
+    token = confluence.get_token(address)
+    return confluence.Confluence(address, token) if token else None
+
+
+def main():
+    audit = Path(sys.argv[1]) if len(sys.argv) > 1 else find_latest_audit()
+    if not audit or not audit.is_dir():
+        print('No audit directory found.')
+        sys.exit(1)
+    try:
+        scan(audit, settings_for_audit(audit, load_config()))
+    except ValueError as e:
+        print(e)
+        sys.exit(1)
 
 
 if __name__ == '__main__':

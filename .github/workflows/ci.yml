@@ -58,7 +58,9 @@ jobs:
           id=00000000-0000-0000-0000-000000000000
           docker run -d --name app --read-only --cap-drop ALL --tmpfs /reports:uid=10001,mode=700 --tmpfs /tmp -p 8000:8000 \
             -e APPTRACE_URL=https://apptrace.contoso.example -e APPTRACE_TENANT_ID=$id -e APPTRACE_CLIENT_ID=$id \
-            -e APPTRACE_MANAGED_IDENTITY_CLIENT_ID=$id apptrace-hosted
+            -e APPTRACE_MANAGED_IDENTITY_CLIENT_ID=$id \
+            -e APPTRACE_STORAGE=https://contoso.blob.core.windows.net/apptrace -e APPTRACE_VAULT=https://contoso.vault.azure.net \
+            apptrace-hosted
           curl -sf --retry 10 --retry-delay 1 --retry-all-errors http://localhost:8000/healthz || { docker logs app; exit 1; }
       - run: az bicep build --file hosted/main.bicep --stdout > /dev/null
 

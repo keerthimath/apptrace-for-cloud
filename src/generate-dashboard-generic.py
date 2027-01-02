@@ -21,11 +21,11 @@ DASHBOARD_DATA = 'dashboard-data.json'
 
 
 def dashboard_data(audit_dir, config):
-    """The All resources page as data for the web app. Returns (data, resources)."""
+    """The Full inventory page as data for the web app. Returns (data, resources)."""
     resources = load_resources(audit_dir)
     previous = audit_diff.previous_audit(audit_dir)
     changes = audit_diff.compare(resources, load_resources(previous), audit_dir, previous) if previous else None
-    return dd.page('all', header=dd.header(config, 'All resources', 'all'), audit=dd.audit_info(Path(audit_dir)),
+    return dd.page('all', header=dd.header(config, 'Full inventory', 'all'), audit=dd.audit_info(Path(audit_dir)),
                    posture=dd.posture_info(audit_dir), changes=dd.changes_data(changes),
                    list=dd.resource_list(resources, default_group='category', group_options=GROUP_OPTIONS,
                                          has_previous=bool(changes))), resources
@@ -46,7 +46,7 @@ def main():
         sys.exit(1)
 
     config = settings_for_audit(audit_dir, load_config())
-    print("📊 Building the All resources dashboard")
+    print("📊 Building the Full inventory dashboard")
     print(f"   Subscription: {names(config)['subscription']}")
     print(f"   Audit directory: {audit_dir}")
     resources = write_dashboard_data(audit_dir, config)

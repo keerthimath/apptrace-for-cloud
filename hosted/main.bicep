@@ -1,5 +1,6 @@
 // Hosted AppTrace: one container app, its managed identity and its Entra app registration.
-// The managed identity can pull the image and prove that it is this app. It gets no access to any subscription:
+// The managed identity can pull the image, prove that it is this app, and use this app's own storage and key vault. It gets
+// no access to anything else in a subscription:
 // audits run with the access of whoever is signed in.
 
 extension microsoftGraphV1
@@ -23,7 +24,7 @@ param environmentId string = ''
 @description('Where to run it. Must be the region of environmentId, if you give one.')
 param location string = resourceGroup().location
 
-@description('true: always running, so sign-ins and reports last. false: it stops after 30 minutes without use, which costs nothing but signs everyone out and deletes their reports.')
+@description('true: always running, so sign-ins last. false: it stops after 30 minutes without use, which costs nothing but signs everyone out. Reports and settings stay either way.')
 param alwaysOn bool = false
 
 @description('Processor cores. Memory is twice as many GiB.')
@@ -39,6 +40,12 @@ param allowedIps string[] = []
 @description('Approve the permission to read Azure as the signed-in person for everyone who can sign in. Needs an Entra admin. Otherwise each person is asked, if your tenant lets them approve it.')
 param approveForEveryone bool = false
 
+@description('Read Azure DevOps repositories as the signed-in person. Your tenant must use Azure DevOps. Otherwise people save an access token.')
+param azureDevOps bool = false
+
+@description('Hosts on a private network that code repositories and Confluence may have, such as wiki.contoso.example. Public ones always work.')
+param privateHosts string[] = []
+
 @description('New environment only. Log Analytics workspace for the log: who signed in (by ID), and errors. Empty: only the live log stream.')
 param logWorkspaceId string = ''
 
@@ -49,6 +56,8 @@ var suffix = uniqueString(resourceGroup().id)
 var roleId = guid(resourceGroup().id, 'AppTrace.User')
 var azureApiId = '797f4846-ba00-4fd7-ba43-dac1f8f63013' // Azure Service Management
 var userImpersonation = '41094075-9dad-400e-a0bd-54e686782033'
+var azureDevOpsId = '499b84ac-1321-427f-aa17-267ca6975798'
+var readDevOpsAsUser = 'ee69721e-6c3a-468f-a9ec-302d16a4c599'
 var memory = { '0.25': '0.5Gi', '0.5': '1Gi', '1.0': '2Gi' }
 
 resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
@@ -60,6 +69,82 @@ module pull 'pull.bicep' = {
   name: 'apptrace-pull'
   scope: resourceGroup(registryResourceGroup)
   params: { registryName: registryName, principalId: identity.properties.principalId }
+}
+
+// ---- What outlives the running copy. Both only answer to Entra sign-ins: there are no keys or passwords.
+
+resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
+  name: 'stapptrace${suffix}'
+  location: location
+  sku: { name: 'Standard_LRS' }
+  kind: 'StorageV2'
+  properties: {
+    allowSharedKeyAccess: false
+    allowBlobPublicAccess: false
+    allowCrossTenantReplication: false
+    minimumTlsVersion: 'TLS1_2'
+    supportsHttpsTrafficOnly: true
+  }
+
+  resource blobs 'blobServices' = {
+    name: 'default'
+    properties: { deleteRetentionPolicy: { enabled: false } } // a deleted report is really gone
+
+    resource files 'containers' = {
+      name: 'apptrace'
+    }
+  }
+
+  // The app deletes reports after 30 days. This does it too, for when nobody has used the app in the meantime.
+  resource cleanUp 'managementPolicies' = {
+    name: 'default'
+    properties: {
+      policy: {
+        rules: [
+          {
+            name: 'old-reports'
+            type: 'Lifecycle'
+            definition: {
+              filters: { blobTypes: ['blockBlob'], prefixMatch: ['apptrace/reports/'] }
+              actions: { baseBlob: { delete: { daysAfterCreationGreaterThan: 30 } } }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+
+resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
+  name: 'kv-at-${suffix}'
+  location: location
+  properties: {
+    tenantId: tenant().tenantId
+    sku: { family: 'A', name: 'standard' }
+    enableRbacAuthorization: true
+    enableSoftDelete: true
+    softDeleteRetentionInDays: 7
+  }
+}
+
+resource useStorage 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  scope: storage::blobs::files
+  name: guid(storage.id, identity.id, 'blobs')
+  properties: {
+    principalId: identity.properties.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe') // Storage Blob Data Contributor
+  }
+}
+
+resource useVault 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  scope: vault
+  name: guid(vault.id, identity.id, 'secrets')
+  properties: {
+    principalId: identity.properties.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7') // Key Vault Secrets Officer
+  }
 }
 
 resource existing 'Microsoft.App/managedEnvironments@2025-01-01' existing = if (shared) {
@@ -111,7 +196,10 @@ resource registration 'Microsoft.Graph/applications@v1.0' = {
       isEnabled: true
     }
   ]
-  requiredResourceAccess: [{ resourceAppId: azureApiId, resourceAccess: [{ id: userImpersonation, type: 'Scope' }] }]
+  requiredResourceAccess: concat(
+    [{ resourceAppId: azureApiId, resourceAccess: [{ id: userImpersonation, type: 'Scope' }] }],
+    azureDevOps ? [{ resourceAppId: azureDevOpsId, resourceAccess: [{ id: readDevOpsAsUser, type: 'Scope' }] }] : []
+  )
 
   // Instead of a client secret: Entra accepts this managed identity as the app.
   resource trust 'federatedIdentityCredentials' = {
@@ -146,6 +234,18 @@ resource approveAzure 'Microsoft.Graph/oauth2PermissionGrants@v1.0' = if (approv
   scope: 'user_impersonation'
 }
 
+resource devOps 'Microsoft.Graph/servicePrincipals@v1.0' existing = if (azureDevOps) {
+  appId: azureDevOpsId
+}
+
+// Always for everyone: AppTrace asks for this only when a repository needs it, in the middle of an audit.
+resource approveDevOps 'Microsoft.Graph/oauth2PermissionGrants@v1.0' = if (azureDevOps) {
+  clientId: service.id
+  consentType: 'AllPrincipals'
+  resourceId: devOps!.id
+  scope: 'user_impersonation'
+}
+
 resource approveSignIn 'Microsoft.Graph/oauth2PermissionGrants@v1.0' = if (approveForEveryone) {
   clientId: service.id
   consentType: 'AllPrincipals'
@@ -176,7 +276,7 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
       }
     }
     template: {
-      // Never more than one copy: sign-ins, tokens and running audits are in its memory, reports on its own disk.
+      // Never more than one copy: sign-ins, tokens and running audits are in its memory.
       scale: { minReplicas: alwaysOn ? 1 : 0, maxReplicas: 1, cooldownPeriod: 1800 }
       containers: [
         {
@@ -186,6 +286,9 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
           env: [
             { name: 'APPTRACE_URL', value: 'https://apptrace.${domain}' }
             { name: 'APPTRACE_SLEEPS', value: alwaysOn ? '' : 'yes' }
+            { name: 'APPTRACE_STORAGE', value: '${storage.properties.primaryEndpoints.blob}apptrace' }
+            { name: 'APPTRACE_VAULT', value: 'https://${vault.name}${az.environment().suffixes.keyvaultDns}' }
+            { name: 'APPTRACE_HOSTS', value: join(privateHosts, ',') }
             { name: 'APPTRACE_TENANT_ID', value: tenant().tenantId }
             { name: 'APPTRACE_CLIENT_ID', value: registration.appId }
             { name: 'APPTRACE_MANAGED_IDENTITY_CLIENT_ID', value: identity.properties.clientId }

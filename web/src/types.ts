@@ -135,6 +135,7 @@ export interface Header {
 export interface Viewer {
   role: 'owner' | 'viewer' | 'person' | null;
   exports: boolean;
+  hosted?: boolean; // the hosted server: its own tabs and menu
 }
 
 interface PageBase {

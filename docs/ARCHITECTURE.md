@@ -50,13 +50,16 @@ az login ─► scripts/audit-resources.sh ─► data/audit-YYYYMMDD_HHMMSS/ �
 | `generate-app-dashboard-generic.py` | Writes `app-data.json` (the app's resources, evidence, Confluence and repository results, app map) and the `app-graph.*` exports |
 | `offline_copy.py` | The dashboards as one HTML file with an audit's data, opening without a server (owner only) |
 | `admin.py` | Owner password, viewer shares, login cookie key, background audit runner |
-| `web_server.py` | Flask server: sign-in, roles, settings form, subscription picker, viewer access, connection tests; serves `web/dist` at `/ui/` and the data at `/api/data/` |
+| `web_server.py` | Flask server: sign-in, roles, subscription picker, viewer access, connection tests; serves `web/dist` at `/ui/` and the data at `/api/data/` |
+| `settings_form.py` | The settings form of both servers: HTML, script, and the checks on what it sends |
 | `web_data.py` | Loads the two generators for both servers |
-| `hosted_server.py` | Hosted mode's own server, for many people. Every route works from the signed-in person and takes no person, folder or audit name. Needs an `auth` object for the sign-in |
+| `hosted_server.py` | Hosted mode's own server, for many people. Every route works from the signed-in person and takes no person or folder; a report is only ever picked among those this person may open. Needs an `auth` object for the sign-in |
 | `hosted_auth.py` | Hosted mode's Entra sign-in with MSAL: sessions and tokens in memory only, one tenant, app role `AppTrace.User` required, managed identity instead of a client secret |
-| `hosted_store.py` | Hosted mode's reports: `<tenant>/<user>/audit-…`, checked against the person on every read, never returned after 24 hours |
+| `hosted_store.py` | Hosted mode's reports (checked against the person on every read, never returned after 30 days), each person's settings, and shares |
+| `hosted_azure.py` | Where those are kept: blob storage and Key Vault through the app's managed identity, or a folder and memory when trying it out |
+| `hosted_scan.py` | Hosted mode's way into repositories and wikis: https only, no redirects, no private networks unless allowed, tokens only to the host they were saved for |
 | `hosted_jobs.py` | Hosted mode's audit queue: one per person, two at a time. Every Azure call asks the job for its token, so a stopped job can't make another |
-| `hosted_page.py` | Hosted mode's Home and Read me pages |
+| `hosted_page.py` | Hosted mode's own pages: Reports, New audit, Share reports, invitation, How AppTrace works |
 
 `hosted/` holds hosted mode's container image, Azure template (Bicep) and deployment guide. `.dockerignore` lists what
 may go into the image; everything else, such as `data/`, stays out.

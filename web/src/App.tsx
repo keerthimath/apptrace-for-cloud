@@ -30,7 +30,7 @@ function AllPage({ data }: { data: AllData }) {
     .filter(Boolean).map(x => ` · ${x}`).join('');
   return (
     <main className="wrap">
-      <PageHead eyebrow={[header.organization, header.subscription].filter(Boolean).join(' · ')} heading="All resources">
+      <PageHead eyebrow={[header.organization, header.subscription].filter(Boolean).join(' · ')} heading="Full inventory">
         <AuditMeta audit={data.audit} extra={extra} />
       </PageHead>
       {data.list.resources.length ? (
@@ -46,7 +46,7 @@ function AppPage({ data }: { data: AppData }) {
   const { header } = data;
   return (
     <main className="wrap">
-      <PageHead eyebrow={`Application · ${header.subscription}`} heading={header.application}>
+      <PageHead eyebrow={`Application inventory · ${header.subscription}`} heading={header.application}>
         <AuditMeta audit={data.audit} />
       </PageHead>
       <SelectionPanel selection={data.selection} />
@@ -60,8 +60,7 @@ function AppPage({ data }: { data: AppData }) {
                         app's keywords, when the app's settings, identity, network or deployments point at it, or when the app's
                         code references it.</>} />
       ) : (
-        <div className="notice warn">No resources match this application. Pick a different tag under Settings,
-          or set <code>application.tags</code> or <code>application.keywords</code> in config/config.json.</div>
+        <div className="notice warn">No resources match this application. Pick different tags or keywords in the settings and run a new audit.</div>
       )}
     </main>
   );
@@ -70,7 +69,7 @@ function AppPage({ data }: { data: AppData }) {
 function MapPage({ data }: { data: AppData }) {
   return (
     <main className="wrap map-page">
-      <PageHead eyebrow={`App map · ${data.header.subscription}`} heading={data.header.application}>
+      <PageHead eyebrow={`Dependency map · ${data.header.subscription}`} heading={data.header.application}>
         <div className="meta">Audited {stamp(data.audit.auditedAt)} · <code>{data.audit.folder}</code> · one environment at a time, with shared resources and cross-environment links one hop away</div>
       </PageHead>
       <AccessGaps notices={data.accessGaps} />
@@ -110,7 +109,7 @@ export function App() {
     }).catch(e => {
       if (cancelled) return;
       if (e instanceof NotSignedIn) { location.href = `/login?next=${encodeURIComponent(location.pathname)}`; return; }
-      setState({ status: 'error', message: e.message === 'not-found' ? 'No audit yet. Run one from Home.' : String(e.message || e) });
+      setState({ status: 'error', message: e.message === 'not-found' ? 'No audit yet. Run one from the first tab.' : String(e.message || e) });
     });
     return () => { cancelled = true; };
   }, [page]);
@@ -121,10 +120,11 @@ export function App() {
   const hasApp = Boolean(state.app);
   const shown: Page = (page === 'app' || page === 'map') && !hasApp ? 'all' : page;
   if (shown === 'all' && !state.all) {
-    return <main className="wrap"><div className="notice warn">This audit has no All resources data.</div></main>;
+    return <main className="wrap"><div className="notice warn">This audit has no Full inventory data.</div></main>;
   }
   return (
-    <Shell header={header} active={shown} hasApp={hasApp} access={(shown === 'all' ? state.all : state.app)?.access}>
+    <Shell header={header} active={shown} hasApp={hasApp} access={(shown === 'all' ? state.all : state.app)?.access}
+           viewer={(state.all || state.app)?.viewer}>
       {shown === 'all' && <AllPage data={state.all!} />}
       {shown === 'app' && <AppPage data={state.app!} />}
       {shown === 'map' && <MapPage data={state.app!} />}
