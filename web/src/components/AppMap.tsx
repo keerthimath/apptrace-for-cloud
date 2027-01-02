@@ -31,7 +31,8 @@ function style(): StylesheetStyle[] {
     { selector: 'edge[kind = "guess"], edge[kind = "external"], edge[kind = "docs"]', style: { 'line-style': 'dashed' } },
     { selector: 'edge[kind = "contains"]', style: { 'target-arrow-shape': 'none', width: 1 } },
     { selector: 'edge.cross', style: { 'line-color': css('--bad'), 'target-arrow-color': css('--bad'), width: 2.6, opacity: 1,
-      'line-style': 'solid', label: 'data(cross)', color: css('--bad'), 'font-weight': 600 } },
+      'line-style': 'solid', label: 'data(cross)', color: css('--bad'), 'font-weight': 600,
+      'z-compound-depth': 'top' } },  // its label is wider than the gap between two lanes: draw it on top
     { selector: 'edge.show', style: { label: 'data(label)', width: 2.4, opacity: 1 } },
     { selector: '.faded', style: { opacity: 0.12 } },
     { selector: 'node.res:selected, node.res.hit', style: { 'border-color': css('--accent'), 'border-width': 3 } },

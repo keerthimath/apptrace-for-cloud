@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2027-01-02)
 
 - **Hosted AppTrace** (`infra/`, preview). Many people use one server, each audit runs with that
   person's own Azure access, and only they can see the result. Sign-in is with Microsoft Entra ID, for people given the
@@ -11,7 +11,7 @@
     token. Tokens are kept in a key vault and deleted after 180 days without an audit. Repositories and wikis are read from `https://`
     addresses only, and private networks only where the admin allows the host.
   - **Connect Databricks**: with one approval, audits also list the jobs, clusters, serving endpoints and other contents of
-    every Databricks workspace the person can open.
+    every Databricks workspace the person can open. Not yet tried with a real Azure Databricks workspace.
   - Reports of a subscription can be shared by invitation link. Viewers sign in with Microsoft and can only look.
   - App settings are only read when asked for, and each report says whose access it was made with.
   - `infra/` installs it in Azure, all new or into a resource group, registry, environment, storage account, key vault and app
@@ -26,6 +26,7 @@
 - **Security:** a link in a wiki's answer that leads to another server is no longer followed. The Confluence token could
   have been sent there.
 - **Security:** pages, diagrams and files made to take very long or fill the memory no longer stop a scan.
+- Fixed: the label of a cross-environment link was partly hidden on the dependency map.
 - Fixed: on a phone, a resource's details on the dependency map opened below the map, out of sight.
 - **One Azure client** (`src/azure_client.py`) replaces the separate Azure CLI commands of an audit. `az login` is
   still how you sign in; AppTrace takes the access token from it and calls the management API itself. Audits start

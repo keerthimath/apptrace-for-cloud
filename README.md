@@ -12,10 +12,13 @@ Today it audits **Microsoft Azure** subscriptions.
 AppTrace reads a subscription with your own `az login`, checks every resource's settings, adds Defender for
 Cloud and Azure Policy findings, and then reconstructs an application from evidence: its tags, the app settings
 and identities of its web apps, network links, deployments, code repositories and Confluence pages. The result is
-a set of dashboards and an app map (a small React web app) served by a local web server with sign-in.
+a set of dashboards and a dependency map (a small React web app) served by a local web server with sign-in.
 
 Everything runs on your machine. Nothing is sent anywhere except the read-only calls to Azure (and, if you
 configure them, Azure DevOps, git and Confluence). Secret values are never written to disk.
+
+**For a team (preview):** [`infra/`](infra/README.md) installs a hosted version in your own Azure. People sign in with Microsoft
+Entra ID, audits run with their own access, and each person sees only their own reports unless they share them.
 
 The idea behind it, and how to try it by hand: [Every Resource Needs a Reason](https://keerthimath.github.io/blog/every-resource-needs-a-reason/).
 
@@ -23,7 +26,7 @@ The idea behind it, and how to try it by hand: [Every Resource Needs a Reason](h
 
 | Full inventory | Application inventory | Dependency map |
 |---|---|---|
-| [![All resources dashboard](docs/images/all-resources.png)](docs/images/all-resources.png) | [![Application dashboard](docs/images/app-dashboard.png)](docs/images/app-dashboard.png) | [![App map](docs/images/app-map.png)](docs/images/app-map.png) |
+| [![Full inventory](docs/images/all-resources.png)](docs/images/all-resources.png) | [![Application inventory](docs/images/app-dashboard.png)](docs/images/app-dashboard.png) | [![Dependency map](docs/images/app-map.png)](docs/images/app-map.png) |
 
 <sub>Screenshots use the fictional test data in `tests/fixtures/contoso.py`.</sub>
 
@@ -38,7 +41,7 @@ The idea behind it, and how to try it by hand: [Every Resource Needs a Reason](h
   subscription**, and links between environments (a QA app calling a production API) flagged as findings.
 - **Dependency map**: the app as a diagram, one environment at a time, with cross-environment links drawn in red.
 - **App graph export**: the same graph as `app-graph.json`, `app-graph.graphml` (Gephi, yEd, Neo4j, NetworkX) and
-  `app-graph.mmd` (Mermaid, for wikis and pull requests), written next to the app map and downloadable from it by the
+  `app-graph.mmd` (Mermaid, for wikis and pull requests), written next to the dependency map and downloadable from it by the
   owner. Each resource keeps its evidence; cross-environment links are marked.
 - **What's inside each resource**: model deployments in AI / Foundry accounts, APIs and their routes in API
   Management, queues and topics, event hubs, databases, slots, ML endpoints, Data Factory pipelines and linked
@@ -189,7 +192,7 @@ are saved, never code or page text. Secret-looking text is reported by kind and 
 
 The owner shares a subscription from the account menu (**Share reports**). Each shared
 subscription gets its own generated password, shown once and listed as *subscription (app) – ••••last4* with a
-Revoke button. Viewers see that subscription's dashboards and app map only: no settings, no exports (CSV, PDF, PNG,
+Revoke button. Viewers see that subscription's dashboards and dependency map only: no settings, no exports (CSV, PDF, PNG,
 app graph, offline copy). The server refuses the downloads; what is on screen can of course still be read.
 
 ```bash
