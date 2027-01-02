@@ -24,6 +24,7 @@
 - **Security:** a link in a wiki's answer that leads to another server is no longer followed. The Confluence token could
   have been sent there.
 - **Security:** pages, diagrams and files made to take very long or fill the memory no longer stop a scan.
+- Fixed: on a phone, a resource's details on the dependency map opened below the map, out of sight.
 - **One Azure client** (`src/azure_client.py`) replaces the separate Azure CLI commands of an audit. `az login` is
   still how you sign in; AppTrace takes the access token from it and calls the management API itself. Audits start
   far fewer processes, and an audit no longer changes which subscription `az` is set to.

@@ -152,6 +152,11 @@ export function AppMap({ data, exports, graphLinks }: { data: MapData; exports: 
     if (node.nonempty()) {
       cy.elements('node.res, edge').not(node.closedNeighborhood()).addClass('faded');
       node.connectedEdges().addClass('show');
+      // On a small screen the details cover the lower half: scroll until the resource is above them.
+      if (box.current && matchMedia('(max-width: 900px)').matches) {
+        const y = box.current.getBoundingClientRect().top + node.renderedPosition().y;
+        if (y > window.innerHeight * 0.4) window.scrollBy({ top: y - window.innerHeight * 0.3, behavior: 'smooth' });
+      }
     }
   }, [selected]);
 
