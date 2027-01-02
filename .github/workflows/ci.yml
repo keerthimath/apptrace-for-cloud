@@ -47,6 +47,21 @@ jobs:
       - run: npm test
       - run: npm run build  # type check, the served app (dist/) and the offline template (dist-offline/)
 
+  hosted:
+    name: Hosted mode (image, Azure template)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f hosted/Dockerfile -t apptrace-hosted .
+      - name: The image starts, without root and with a read-only disk
+        run: |
+          id=00000000-0000-0000-0000-000000000000
+          docker run -d --name app --read-only --cap-drop ALL --tmpfs /reports:uid=10001,mode=700 --tmpfs /tmp -p 8000:8000 \
+            -e APPTRACE_URL=https://apptrace.contoso.example -e APPTRACE_TENANT_ID=$id -e APPTRACE_CLIENT_ID=$id \
+            -e APPTRACE_MANAGED_IDENTITY_CLIENT_ID=$id apptrace-hosted
+          curl -sf --retry 10 --retry-delay 1 --retry-all-errors http://localhost:8000/healthz || { docker logs app; exit 1; }
+      - run: az bicep build --file hosted/main.bicep --stdout > /dev/null
+
   secrets:
     name: Secret scan (full history)
     runs-on: ubuntu-latest

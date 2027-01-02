@@ -58,6 +58,9 @@ az login ─► scripts/audit-resources.sh ─► data/audit-YYYYMMDD_HHMMSS/ �
 | `hosted_jobs.py` | Hosted mode's audit queue: one per person, two at a time. Every Azure call asks the job for its token, so a stopped job can't make another |
 | `hosted_page.py` | Hosted mode's Home and Read me pages |
 
+`hosted/` holds hosted mode's container image, Azure template (Bicep) and deployment guide. `.dockerignore` lists what
+may go into the image; everything else, such as `data/`, stays out.
+
 ## Web app (`web/`)
 
 Vite, React and TypeScript, versions pinned in `web/package-lock.json`. `npm run build` writes two builds:

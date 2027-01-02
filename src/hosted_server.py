@@ -360,7 +360,9 @@ def main():
     if settings.local:
         app.run('127.0.0.1', port, threaded=True)
     else:
+        import signal
         import waitress
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # how a container is asked to stop
         waitress.serve(app, host='0.0.0.0', port=port, threads=16, ident=None)
     return 0
 
