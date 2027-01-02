@@ -69,7 +69,7 @@ echo "Can sign in    ${PEOPLE:-whoever is assigned to the app registration}"
 echo
 if [[ -n $EXISTS && -n $HAS_REGISTRY ]]; then
   az deployment group what-if --subscription "$SUB_ID" -g "$RESOURCE_GROUP" -n "$NAME" -f "$INFRA/main.bicep" -p "${PARAMETERS[@]}" \
-    --no-pretty-print -o tsv --query "changes[?changeType!='Ignore' && changeType!='NoChange' && resourceId].[changeType, resourceId]" | sed -E 's#/subscriptions/[^/]*/resourceGroups/##; s#/providers/# #' | sort
+    --no-pretty-print -o tsv --query "changes[?changeType!='Ignore' && changeType!='NoChange' && changeType!='Unsupported' && resourceId].[changeType, resourceId]" | sed -E 's#/subscriptions/[^/]*/resourceGroups/##; s#/providers/# #' | sort
   echo "Entra changes aren't in this list. \"Modify\" on the app also appears when nothing really changes."
 else
   echo "A new installation: everything in infra/main.bicep that isn't already yours is created."
