@@ -11,6 +11,7 @@ connection strings are not copied anywhere.
 
 import hashlib
 import re
+import sys
 
 # Hostname suffix -> resource type it belongs to.
 HOST_SUFFIXES = [
@@ -33,8 +34,10 @@ HOST_SUFFIXES = [
     (r'azurestaticapps\.net', 'Microsoft.Web/staticSites'),
     (r'azurefd\.net', 'Microsoft.Cdn/profiles'),
 ]
+# A host name starts here, and not in the middle of one. Without this, "a.a.a.a..." takes time squared.
+HOST_START = r'\b(?<![a-z0-9])(?<![a-z0-9]-)(?<![a-z0-9-]\.)'
 HOST_RE = re.compile(
-    r'\b((?:[a-z0-9][a-z0-9-]*\.)+?)(' + '|'.join(s for s, _ in HOST_SUFFIXES) + r')\b', re.I)
+    HOST_START + r'((?:[a-z0-9][a-z0-9-]*\.)+?)(' + '|'.join(s for s, _ in HOST_SUFFIXES) + r')\b', re.I)
 _SUFFIX_TYPES = [(re.compile(s + '$', re.I), t) for s, t in HOST_SUFFIXES]
 
 KEYVAULT_REF_RE = re.compile(
@@ -42,7 +45,7 @@ KEYVAULT_REF_RE = re.compile(
     r'|VaultName=([^;)\s]+);\s*SecretName=([^;)\s]+))', re.I)
 RESOURCE_ID_RE = re.compile(
     r'/subscriptions/[0-9a-f-]{36}/resourceGroups/[^/\s"\']+/providers/[A-Za-z.]+/[^\s"\';,)]+', re.I)
-SERVING_RE = re.compile(r'\b([a-z0-9][a-z0-9.-]*\.azuredatabricks\.net)/serving-endpoints/([A-Za-z0-9_.-]+)', re.I)
+SERVING_RE = re.compile(HOST_START + r'([a-z0-9][a-z0-9.-]*\.azuredatabricks\.net)/serving-endpoints/([A-Za-z0-9_.-]+)', re.I)
 ACCOUNT_NAME_RE = re.compile(r'\bAccountName=([a-z0-9]{3,24})\b', re.I)
 IKEY_RE = re.compile(r'InstrumentationKey=([0-9a-f-]{36})', re.I)
 
@@ -134,23 +137,41 @@ def host_type(host):
     return None
 
 
+PIECE, OVERLAP = 2000, 600
+
+
 def find_refs(text):
-    """Return the Azure references in a piece of text as a list of dicts."""
+    """Return the Azure references in a piece of text as a list of dicts. A long text is read in overlapping pieces, each
+    reference once: no single search can then take long, whatever the text is."""
+    if len(text) > PIECE:
+        found = {}
+        for start in range(0, len(text) - OVERLAP, PIECE - OVERLAP):
+            end = start + PIECE
+            # What touches the end may be cut off there: the next piece has all of it.
+            for end_at, ref in _find(text, start, end):
+                if end_at < end or end >= len(text):
+                    found.setdefault(tuple(sorted((k, str(v)) for k, v in ref.items())), ref)
+        return list(found.values())
+    return [ref for _, ref in _find(text)]
+
+
+def _find(text, start=0, end=sys.maxsize):
+    """(where it ends, reference) for each one between start and end. What is before start still counts as its context."""
     refs = []
-    for m in KEYVAULT_REF_RE.finditer(text):
-        refs.append({'kind': 'keyvault', 'vault': (m.group(1) or m.group(3)).lower(),
-                     'secret': m.group(2) or m.group(4)})
-    for m in HOST_RE.finditer(text):
+    for m in KEYVAULT_REF_RE.finditer(text, start, end):
+        refs.append((m.end(), {'kind': 'keyvault', 'vault': (m.group(1) or m.group(3)).lower(),
+                               'secret': m.group(2) or m.group(4)}))
+    for m in HOST_RE.finditer(text, start, end):
         host = (m.group(1) + m.group(2)).lower()
-        refs.append({'kind': 'host', 'host': host, 'type': host_type(host)})
-    for m in SERVING_RE.finditer(text):
-        refs.append({'kind': 'servingEndpoint', 'host': m.group(1).lower(), 'name': m.group(2)})
-    for m in RESOURCE_ID_RE.finditer(text):
-        refs.append({'kind': 'resourceId', 'id': m.group(0).rstrip('/').lower()})
-    for m in ACCOUNT_NAME_RE.finditer(text):
-        refs.append({'kind': 'storageAccount', 'name': m.group(1).lower()})
-    for m in IKEY_RE.finditer(text):
-        refs.append({'kind': 'appInsights', 'ikeyHash': ikey_hash(m.group(1))})
+        refs.append((m.end(), {'kind': 'host', 'host': host, 'type': host_type(host)}))
+    for m in SERVING_RE.finditer(text, start, end):
+        refs.append((m.end(), {'kind': 'servingEndpoint', 'host': m.group(1).lower(), 'name': m.group(2)}))
+    for m in RESOURCE_ID_RE.finditer(text, start, end):
+        refs.append((m.end(), {'kind': 'resourceId', 'id': m.group(0).rstrip('/').lower()}))
+    for m in ACCOUNT_NAME_RE.finditer(text, start, end):
+        refs.append((m.end(), {'kind': 'storageAccount', 'name': m.group(1).lower()}))
+    for m in IKEY_RE.finditer(text, start, end):
+        refs.append((m.end(), {'kind': 'appInsights', 'ikeyHash': ikey_hash(m.group(1))}))
     return refs
 
 

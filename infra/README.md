@@ -3,21 +3,25 @@
 One AppTrace for a team, in your own Azure subscription. Everyone signs in with Microsoft Entra ID, audits run with
 **their** Azure access, and only they see their reports, unless they share them. Reports are deleted after 30 days.
 
-> **Preview.** It hasn't had a security review yet. Try it with a test subscription.
+> **Preview.** It has been reviewed by its own developers, not by an independent party. Try it with a test subscription.
 
 ## What you should know first
 
 - **The server acts as the people signed in.** Azure has no read-only version of this permission. AppTrace only sends
   read requests, but whoever controls the server while an Owner is signed in could do what that Owner can. Give people
   Reader accounts for this, and let only trusted admins change the app.
-- **Reports, settings and tokens stay in your subscription**: reports and settings in a storage account, people's Azure
-  DevOps and Confluence tokens in a key vault. Only the app's managed identity gets in. An admin of the subscription could
+- **Reports, settings and tokens stay in your subscription**: reports and settings in a storage account, people's
+  repository and Confluence tokens in a key vault, deleted after 180 days without an audit. Only the app's managed identity gets in. An admin of the subscription could
   give themselves access, as with everything in it.
 - **It stops after 30 minutes without use**, so it costs nothing when idle. Reports and settings stay, but everyone is
   signed out. For a team, set `alwaysOn=true`. Don't run a second copy: sign-ins and running audits are in its memory.
 - **People see only what they can read.** Someone with access to one resource group gets a report of that group.
 - **Repositories and wikis are read from public `https://` addresses**, and from private ones you list in `privateHosts`.
-  Outside Azure DevOps, only public repositories can be read.
+  Private repositories on GitHub, GitLab, Bitbucket and other Git servers need an access token, which is only sent to its
+  own host. `git@` addresses are read over `https://`; there are no SSH keys on the server.
+- **What is inside Databricks workspaces isn't read**, unlike in the local app.
+- **Taking away someone's role** ends their access when their session ends, after 10 hours at most.
+  `infra/scripts/restart.sh` ends all sessions at once.
 
 ## New, or in what you already have
 

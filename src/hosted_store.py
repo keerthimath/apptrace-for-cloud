@@ -40,6 +40,7 @@ KEEP_PER_PERSON = 60
 ABANDONED_HOURS = 2  # an unfinished audit older than this is left over from a crash
 INVITATION_DAYS = 7
 SHARES_PER_PERSON = 50
+TOKEN_DAYS = 180  # access tokens of someone who hasn't run an audit for this long are deleted
 
 Report = namedtuple('Report', 'path subscription_id subscription created meta')
 
@@ -227,8 +228,8 @@ class ReportStore:
 class PeopleSettings:
     """What each person last saved in the settings form, and the names of their secrets."""
 
-    def __init__(self, files):
-        self._files, self.lock = files, threading.RLock()
+    def __init__(self, files, clock=time.time):
+        self._files, self.lock, self.clock, self._looked = files, threading.RLock(), clock, 0
 
     @staticmethod
     def _name(person):
@@ -244,6 +245,31 @@ class PeopleSettings:
             settings = {**self.get(person), **values}
             self._files.put(self._name(person), json.dumps(settings).encode())
             return settings
+
+    def forget_unused(self, secrets):
+        """Once a day: delete the access tokens of people who stopped using AppTrace. Their other settings stay."""
+        if self.clock() - self._looked < 86400:
+            return
+        self._looked = self.clock()
+        try:
+            for name in self._files.list('people/'):
+                m = re.fullmatch(rf'people/({GUID.pattern})/({GUID.pattern})\.json', name)
+                if not m:
+                    continue
+                with self.lock:
+                    person = Person(*m.groups())
+                    mine = self.get(person)
+                    if not mine.get('secrets'):
+                        continue
+                    if not mine.get('used'):
+                        self.change(person, used=self.clock())
+                    elif self.clock() - mine['used'] > TOKEN_DAYS * 86400:
+                        for kept in mine['secrets'].values():
+                            for secret in kept.values():
+                                secrets.delete(secret)
+                        self.change(person, secrets={})
+        except AzureError as e:
+            print(f'Clean-up: {e}', file=sys.stderr)
 
 
 class Shares:

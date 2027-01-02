@@ -95,7 +95,7 @@ class Site:
     def start(self, **options):
         """Also a restart: nothing but the kept files and the secrets is left."""
         self.store = ReportStore(self.root, self.files, clock=self.clock)
-        self.app = hosted_server.create_app(self.store, self.queue, self.auth, PeopleSettings(self.files), Shares(self.files, self.clock),
+        self.app = hosted_server.create_app(self.store, self.queue, self.auth, PeopleSettings(self.files, self.clock), Shares(self.files, self.clock),
                                             self.secrets, self.azure, sweep=False, **options)
 
     def call(self, person, method, path, **kw):
@@ -553,7 +553,7 @@ def test_the_whole_form_is_used(site):
 
 
 @pytest.mark.parametrize('application', [
-    {'repositories': [{'path': '/etc'}]}, {'repositories': ['git@github.com:org/repo']}, {'repositories': [{'url': 'http://github.com/o/r'}]},
+    {'repositories': [{'path': '/etc'}]}, {'repositories': ['git@localhost:org/repo']}, {'repositories': [{'url': 'ssh://root@github.com/o/r'}]}, {'repositories': [{'url': 'http://github.com/o/r'}]},
     {'repositories': [{'url': 'https://localhost/x'}]}, {'repositories': [{'url': 'https://a:b@github.com/o/r'}]},
     {'repositories': [{'url': 'https://github.com/o/r', 'branch': '--upload-pack=x'}]}, {'repositories': [{'url': 'https://github.com/o/r', 'paths': ['../x']}]},
     {'repositories': [{'url': 'https://github.com/o/r'}] * 21}, {'repositories': 7}, {'confluence': {'url': 'http://wiki.contoso.example'}},
@@ -573,21 +573,22 @@ def scans(monkeypatch):
     """Records which tokens the scans were given."""
     seen = []
     monkeypatch.setattr('hosted_scan.scan_wiki', lambda audit, config, token, hosts, job: seen.append(('wiki', config['application']['confluence']['url'], token)))
-    monkeypatch.setattr('hosted_scan.Repositories.scan', lambda self, audit, config: seen.append(('repositories', self._pat)))
+    monkeypatch.setattr('hosted_scan.Repositories.scan', lambda self, audit, config: seen.append(('repositories', self._saved)))
     return seen
 
 
 def test_tokens_go_to_the_vault_and_nowhere_else(site, scans):
     app = {'repositories': [{'url': 'https://github.com/contoso/orders'}], 'confluence': WIKI}
-    site.audit(ALICE, application=app, repoToken='ado-secret-1', confluenceToken='wiki-secret-1')
-    assert scans == [('repositories', 'ado-secret-1'), ('wiki', WIKI['url'], 'wiki-secret-1')]
+    site.audit(ALICE, application=app, repoTokens={'github.com': 'git-secret-1', '': 'ado-secret-1', 'evil.example': 'other-secret-1'}, confluenceToken='wiki-secret-1')
+    assert scans == [('repositories', {'github.com': 'git-secret-1'}), ('wiki', WIKI['url'], 'wiki-secret-1')]
     assert 'secret-1' not in everything_kept(site) + ''.join(p.read_text(errors='replace') for p in files(site.root))
     page = site.get(ALICE, '/audit').get_data(as_text=True)
-    assert 'secret-1' not in page and page.count('"hasToken": true') == 2
+    assert 'secret-1' not in page and '"hasToken": true' in page and '"tokens": ["github.com"]' in page
+    assert sorted(site.secrets._values.values()) == ['git-secret-1', 'wiki-secret-1']  # only for hosts that are used
     scans.clear()
     site.clock.now += 60
     site.audit(ALICE, application=app)  # saved ones are used again
-    assert scans == [('repositories', 'ado-secret-1'), ('wiki', WIKI['url'], 'wiki-secret-1')]
+    assert scans == [('repositories', {'github.com': 'git-secret-1'}), ('wiki', WIKI['url'], 'wiki-secret-1')]
 
 
 def test_a_saved_token_is_never_used_for_someone_else_or_another_wiki(site, scans):
@@ -600,13 +601,70 @@ def test_a_saved_token_is_never_used_for_someone_else_or_another_wiki(site, scan
 
 def test_a_replaced_or_removed_token_is_deleted(site, scans):
     for value in ('one', 'two'):
-        site.audit(ALICE, application={'repositories': [{'url': 'https://github.com/contoso/orders'}]}, repoToken=value)
+        site.audit(ALICE, application={'repositories': [{'url': 'https://github.com/contoso/orders'}]}, repoTokens={'github.com': value})
         site.clock.now += 60
     assert list(site.secrets._values.values()) == ['two']
     site.post(BOB, '/api/tokens/delete', {'kind': 'repositories'})
     assert site.secrets._values
     site.post(ALICE, '/api/tokens/delete', {'kind': 'repositories'})
     assert not site.secrets._values
+
+
+def test_each_git_host_has_its_own_token_and_ssh_addresses_become_https(site, scans):
+    repos = ['git@github.com:contoso/orders.git', 'ssh://git@gitlab.com/contoso/shop/pay', 'git@ssh.dev.azure.com:v3/contoso/Shop/orders']
+    site.audit(ALICE, application={'repositories': [{'url': u} for u in repos]}, repoTokens={'github.com': 'one', 'gitlab.com': 'two', '': 'three'})
+    assert scans == [('repositories', {'github.com': 'one', 'gitlab.com': 'two', '': 'three'})]
+    kept = json.loads(site.files.get(f'people/{TENANT}/{ALICE.id}.json'))['config']['application']['repositories']
+    assert [r['url'] for r in kept] == ['https://github.com/contoso/orders.git', 'https://gitlab.com/contoso/shop/pay', 'https://dev.azure.com/contoso/Shop/_git/orders']
+    scans.clear()
+    site.clock.now += 60
+    site.audit(ALICE, application={'repositories': [{'url': 'https://gitlab.com.evil.example/x/y'}, {'url': 'https://gitlab.com:8443/x/y'}]})
+    assert scans == [('repositories', {})]
+
+
+def test_tokens_of_people_who_stopped_using_it_are_deleted(site, scans):
+    site.audit(ALICE, application={'repositories': [{'url': 'https://github.com/contoso/orders'}]}, repoTokens={'github.com': 'one'})
+    people = PeopleSettings(site.files, site.clock)
+    site.clock.now += 179 * 86400
+    people.forget_unused(site.secrets)
+    assert site.secrets._values
+    site.clock.now += 2 * 86400
+    people.forget_unused(site.secrets)
+    assert not site.secrets._values
+    page = site.get(ALICE, '/audit').get_data(as_text=True)
+    assert 'contoso/orders' in page and '"tokens": []' in page  # the other settings stay
+
+
+def test_one_connection_test_at_a_time(site, monkeypatch):
+    started, go_on = threading.Event(), threading.Event()
+    monkeypatch.setattr('hosted_scan.Repositories.check', lambda self, entry: (started.set(), go_on.wait(5)) and (True, 'ok'))
+    body = {'repos': [{'url': 'https://github.com/contoso/orders'}]}
+    first = threading.Thread(target=site.post, args=(ALICE, '/api/repos/test', body))
+    first.start()
+    started.wait(5)
+    try:
+        assert 'already running' in site.post(ALICE, '/api/repos/test', body).get_json()['message']
+        assert 'already running' in site.post(ALICE, '/api/confluence/test', {**WIKI, 'token': 'x'}).get_json()['message']
+    finally:
+        go_on.set()
+        first.join()
+    assert site.post(ALICE, '/api/repos/test', body).get_json()['status'] == 'success'
+
+
+def test_saved_text_cannot_change_the_page_it_is_put_in(site):
+    site.audit(ALICE, application={'displayName': 'x', 'select': {'projects': ['<!--<script>']}})
+    page = site.get(ALICE, '/audit').get_data(as_text=True)
+    assert '<!--<script>' not in page and '\\u003c!--\\u003cscript>' in page
+
+
+def test_a_failed_request_is_logged_without_what_it_was_about(site, monkeypatch, capfd):
+    def boom(*a, **k):
+        raise KeyError('kv-orders-prod')
+    site.app.config['PROPAGATE_EXCEPTIONS'] = False
+    monkeypatch.setattr(site.store, 'reports', boom)
+    assert site.get(ALICE, '/audit').status_code == 500
+    err = capfd.readouterr().err
+    assert 'KeyError at test_hosted.py' in err and 'kv-orders' not in err
 
 
 # ---------------------------------------------------------------- sharing

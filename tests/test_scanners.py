@@ -2,6 +2,7 @@
 
 import base64
 import json
+import tracemalloc
 import urllib.parse
 import zlib
 
@@ -102,3 +103,13 @@ def test_child_rows_scrub_secrets_and_add_model_details():
     [row] = child_rows(parent, 'deployments', '2024-10-01', [item])
     assert row['model'] == 'gpt-chat' and row['capacity'] == 50 and row['state'] == 'Succeeded'
     assert row.get('_secretsFound') and 'A' * 86 not in json.dumps(row)
+
+
+def test_a_small_diagram_cannot_fill_the_memory():
+    comp = zlib.compressobj(9, zlib.DEFLATED, -15)
+    inner = base64.b64encode(comp.compress(b'<mxGraphModel>' + b' ' * 200_000_000) + comp.flush()).decode()
+    tracemalloc.start()
+    confluence_scan.diagram_text(f'<mxfile><diagram>{inner}</diagram></mxfile>'.encode(), 'drawio')
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 60_000_000

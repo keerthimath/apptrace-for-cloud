@@ -7,6 +7,7 @@ It is kept in the login Keychain under the service below, one entry per wiki hos
 config files. CONFLUENCE_TOKEN in the environment is used when the credential store has none.
 """
 
+import http.client
 import json
 import os
 import re
@@ -93,6 +94,11 @@ def has_token(url):
     return bool(url) and get_token(url) is not None
 
 
+def _origin(url):
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme.lower(), parts.netloc.lower()
+
+
 class Confluence:
     """GET requests against /rest/api with a Bearer token, following pages and waiting out rate limits."""
 
@@ -104,6 +110,8 @@ class Confluence:
 
     def get(self, path, params=None, raw=False, attempts=4):
         url = path if path.startswith('http') else self.base + path
+        if _origin(url) != _origin(self.base):  # a link in the wiki's own answer could lead anywhere
+            raise ConfluenceError('Confluence sent a link to another server. It was not followed.')
         if params:
             url += ('&' if '?' in url else '?') + urllib.parse.urlencode(params)
         req = urllib.request.Request(url, headers={'Authorization': f'Bearer {self.token}', 'Accept': 'application/json',
@@ -117,10 +125,11 @@ class Confluence:
                     return body if raw else json.loads(body or b'null')
             except urllib.error.HTTPError as e:
                 if e.code in (429, 503) and attempt < attempts - 1:
-                    self._sleep(min(int(e.headers.get('Retry-After') or 5 * (attempt + 1)), 60))
+                    wait = str(e.headers.get('Retry-After') or '')
+                    self._sleep(min(int(wait) if wait.isdecimal() else 5 * (attempt + 1), 60))
                     continue
                 raise ConfluenceError(_explain(e.code, url)) from None
-            except (urllib.error.URLError, OSError, ValueError) as e:
+            except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
                 raise ConfluenceError(f'Could not reach {self.base}: {getattr(e, "reason", e)}') from None
 
     def paged(self, path, params, limit=100, max_items=20000):

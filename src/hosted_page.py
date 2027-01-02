@@ -5,6 +5,7 @@ import re
 from datetime import datetime, timezone
 
 from dashboard_ui import BRAND, CSS, FAVICON, FONTS, LOGO_SVG, SHELL_JS, THEME_HEAD_JS, app_configured, names, page
+from hosted_store import TOKEN_DAYS
 from settings_form import FORM_JS, destination, form
 
 STYLE = '''<style>
@@ -199,11 +200,12 @@ def readme_page(current, days, secrets_place, sleeps=False):
                          "<b>Full inventory</b> lists every resource with its settings, findings, tags and role assignments. <b>Application inventory</b> lists one application's resources and why each one belongs to it. "
                          '<b>Dependency map</b> draws them, one environment at a time; red links connect two environments.')
                   + part('What is kept, and for how long', f'Each report is kept for {days} days, or until you delete it. Your settings are kept until you reset them.' + (f' {SLEEPS}' if sleeps else ''),
-                         f'Access tokens for Azure DevOps and Confluence are kept in {secrets_place}, never with the settings or in a report. Code and page text are never kept, only what they mention.')
+                         f'Access tokens for repositories and Confluence are kept in {secrets_place}, never with the settings or in a report. They are deleted after {TOKEN_DAYS} days without an audit, or when you remove them. Code and page text are never kept, only what they mention.')
                   + part('Sharing', 'Only you can see your reports, unless you invite someone under Share reports. They sign in with Microsoft, can only look, and you can revoke it at any time.')
                   + part('What can be missing', "With Reader on a resource group you see that group. Links that lead out of it show as a name only, and roles granted on the whole subscription may not be listed.",
                          "Reader can't read app settings. To include them you need a role such as Website Contributor, and to tick that setting.",
-                         'Outside Azure DevOps, only public repositories can be read.'), 'readme', current)
+                         "A private repository needs an access token for its host. Azure DevOps can also be read as you, if your organization has approved that.",
+                         'What is inside Azure Databricks workspaces, such as jobs and clusters, is not read.'), 'readme', current)
 
 
 def view_application(config):

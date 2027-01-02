@@ -1,9 +1,15 @@
 """Hosted mode's storage, vault and scans: what is sent where, against stand-ins."""
 
+import base64
+import http.server
 import io
 import json
+import os
 import socket
+import ssl
 import subprocess
+import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -105,7 +111,8 @@ def resolves_to(*ips):
     return lambda host, port, type: [(0, 0, 0, '', (ip, port)) for ip in ips]
 
 
-@pytest.mark.parametrize('ip', ['127.0.0.1', '10.0.0.4', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '::1', 'fe80::1%eth0', 'fd00::1', '::ffff:10.0.0.4'])
+@pytest.mark.parametrize('ip', ['127.0.0.1', '10.0.0.4', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '::1', 'fe80::1%eth0', 'fd00::1', '::ffff:10.0.0.4',
+                                '64:ff9b::a00:4', '2002:a00:4::1', '224.0.0.1', '168.63.129.16'])
 def test_private_addresses_are_refused_unless_the_admin_allows_the_host(ip):
     for found in ((ip,), ('140.82.112.3', ip)):  # one private answer among public ones is enough
         with pytest.raises(ValueError, match='private network'):
@@ -133,16 +140,31 @@ class Tokens:
 
 def header(way_in, url):
     env = way_in._env(url, '/home')
-    return {env[f'GIT_CONFIG_KEY_{i}']: env[f'GIT_CONFIG_VALUE_{i}'] for i in range(int(env['GIT_CONFIG_COUNT']))}.get('http.extraHeader')
+    found = {env[f'GIT_CONFIG_KEY_{i}']: env[f'GIT_CONFIG_VALUE_{i}'] for i in range(int(env['GIT_CONFIG_COUNT']))}
+    assert 'http.extraHeader' not in found  # one for every host
+    headers = {k: v for k, v in found.items() if 'extraHeader' in k}
+    host = url.split('/')[2].rpartition('@')[2]
+    assert set(headers) <= {f'http.https://{host}/.extraHeader'}
+    return next(iter(headers.values()), None)
 
 
-def test_only_azure_devops_gets_a_token():
+def basic(user, token):
+    return 'Authorization: Basic ' + base64.b64encode(f'{user}:{token}'.encode()).decode()
+
+
+def test_a_token_only_goes_to_its_own_host():
     for url in ('https://dev.azure.com/o/p/_git/r', 'https://o@dev.azure.com/o/p/_git/r', 'https://o.visualstudio.com/p/_git/r'):
         assert header(Repositories(Tokens()), url) == 'Authorization: Bearer my-own-sign-in'
-        assert header(Repositories(Tokens(), 'pat'), url).startswith('Authorization: Basic ')
+        assert header(Repositories(Tokens(), {'': 'pat', 'github.com': 'other'}), url) == basic('', 'pat')
     for url in ('https://github.com/o/r', 'https://dev.azure.com.evil.example/o', 'https://evil.example/dev.azure.com/', 'https://dev.azure.com@evil.example/x',
                 'https://evil.example/@dev.azure.com/'):
-        assert header(Repositories(Tokens(), 'pat'), url) is None, url
+        assert header(Repositories(Tokens(), {'': 'pat', 'gitlab.com': 'other'}), url) is None, url
+    saved = Repositories(Tokens(), {'github.com': 'a', 'gitlab.com': 'b', 'bitbucket.org': 'c', 'git.contoso.example:8443': 'd'})
+    for url, expected in (('https://github.com/o/r', basic('x-access-token', 'a')), ('https://me@GitHub.com/o/r', basic('x-access-token', 'a')),
+                          ('https://gitlab.com/g/s/r', basic('x-access-token', 'b')), ('https://bitbucket.org/w/r', basic('x-token-auth', 'c')),
+                          ('https://git.contoso.example:8443/r', basic('x-access-token', 'd')), ('https://git.contoso.example/r', None),
+                          ('https://github.com.evil.example/o', None), ('https://github.com@evil.example/o', None), ('https://evil.example/@github.com/', None)):
+        assert header(saved, url) == expected, url
 
 
 def test_git_knows_nothing_of_this_server(monkeypatch):
@@ -178,8 +200,8 @@ def scan(tmp_path, monkeypatch, repository, job=None):
     way_in = Repositories(Tokens(), job=job, resolve=resolves_to('140.82.112.3'))
     real = way_in._env
 
-    def env(url, home):  # the address leads to the local repository instead
-        e = real(url, home)
+    def env(url, home, addresses=()):  # the address leads to the local repository instead
+        e = real(url, home, addresses)
         n = int(e['GIT_CONFIG_COUNT'])
         return {**e, 'GIT_ALLOW_PROTOCOL': 'https:file', 'GIT_CONFIG_COUNT': str(n + 1), f'GIT_CONFIG_KEY_{n}': f'url.file://{repository}.insteadOf',
                 f'GIT_CONFIG_VALUE_{n}': 'https://github.com/contoso/orders'}
@@ -228,10 +250,133 @@ def test_a_wiki_cannot_pass_the_token_on(monkeypatch):
             answer.msg = 'Found'
             return answer
     real = urllib.request.build_opener
-    monkeypatch.setattr(hosted_scan.urllib.request, 'build_opener', lambda *h: real(*h, Redirecting))
+    monkeypatch.setattr(hosted_scan.urllib.request, 'build_opener', lambda *h: real(*h[:-1], Redirecting))
     client = hosted_scan.wiki('https://wiki.contoso.example', 'wiki-secret', resolve=resolves_to('140.82.112.3'))
     with pytest.raises(confluence.ConfluenceError, match='302'):
         client.check()
     assert sent == ['https://wiki.contoso.example/rest/api/user/current']
     with pytest.raises(confluence.ConfluenceError, match='private'):
         hosted_scan.wiki('https://wiki.contoso.example', 'wiki-secret', resolve=resolves_to('10.0.0.4'))
+
+
+def test_a_link_in_a_wikis_answer_cannot_lead_elsewhere():
+    client = confluence.Confluence('https://wiki.contoso.example', 'wiki-secret', open=lambda *a, **k: pytest.fail('it was followed'))
+    for link in ('http://169.254.169.254/metadata', 'https://internal.contoso.example/x', '@internal.contoso.example/x', '.evil.example/x',
+                 'http://wiki.contoso.example/x', 'https://wiki.contoso.example:8443/x', ':8443/x', 'https://wiki.contoso.example@evil.example/'):
+        with pytest.raises(confluence.ConfluenceError, match='another server'):
+            client.get(link, raw=True)
+
+
+@pytest.fixture
+def contoso_https(tmp_path, monkeypatch):
+    """Starts https servers that are git.contoso.example. Gives (start, address of the certificate)."""
+    key, cert = tmp_path / 'key.pem', tmp_path / 'cert.pem'
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-keyout', str(key), '-out', str(cert),
+                    '-subj', '/CN=git.contoso.example', '-addext', 'subjectAltName=DNS:git.contoso.example'], check=True, capture_output=True)
+    monkeypatch.setattr(hosted_scan, 'public', lambda a: True)  # the stand-in runs on this computer
+    monkeypatch.delenv('HTTPS_PROXY', raising=False)
+    monkeypatch.delenv('https_proxy', raising=False)
+    servers = []
+
+    def start(handler):
+        handler.log_message = lambda *a: None
+        s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        s.socket = context.wrap_socket(s.socket, server_side=True)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        servers.append(s)
+        return f'https://git.contoso.example:{s.server_port}'
+    yield start, cert
+    for s in servers:
+        s.shutdown()
+        s.server_close()
+
+
+def test_a_private_repository_is_read_with_its_token(tmp_path, monkeypatch, repository, contoso_https):
+    """A real git server with a sign-in. The name leads nowhere: only the address that was checked is used."""
+    start, cert = contoso_https
+    subprocess.run(['git', 'clone', '--bare', str(repository), str(tmp_path / 'served' / 'orders.git')], check=True, capture_output=True)
+    asked = []
+
+    class Git(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            path, _, query = self.path.partition('?')
+            if not path.startswith('/team/orders.git/'):  # what GitLab does with an address without .git
+                self.send_response(301)
+                self.send_header('Location', self.path.replace('/team/orders/', '/team/orders.git/'))
+                self.end_headers()
+                return
+            if self.headers.get('Authorization') != basic('x-access-token', 'right').split(': ')[1]:
+                self.send_response(401)
+                self.send_header('WWW-Authenticate', 'Basic realm="x"')
+                self.end_headers()
+                return
+            r = subprocess.run(['git', 'http-backend'], input=self.rfile.read(int(self.headers.get('Content-Length') or 0)), capture_output=True, env={
+                **os.environ, 'GIT_PROJECT_ROOT': str(tmp_path / 'served'), 'GIT_HTTP_EXPORT_ALL': '1', 'PATH_INFO': path.removeprefix('/team'), 'QUERY_STRING': query,
+                'REQUEST_METHOD': self.command, 'CONTENT_TYPE': self.headers.get('Content-Type', ''), 'HTTP_CONTENT_ENCODING': self.headers.get('Content-Encoding', '')})
+            head, _, answer = r.stdout.partition(b'\r\n\r\n')
+            self.send_response(200)
+            for line in head.decode().split('\r\n'):
+                self.send_header(*line.split(': ', 1))
+            self.end_headers()
+            self.wfile.write(answer)
+        do_POST = do_GET
+    address = start(Git)
+    host = address.removeprefix('https://')
+    real = Repositories._env
+    monkeypatch.setattr(Repositories, '_env', lambda self, *a: {**real(self, *a), 'GIT_SSL_CAINFO': str(cert)})
+    way_in = lambda saved: Repositories(Tokens(), saved, resolve=resolves_to('127.0.0.1'))
+    entry = {'url': address + '/team/orders', 'branch': 'main'}
+    assert way_in({host: 'right'}).check(entry) == (True, '1 branches')
+    ok, why = way_in({host: 'wrong'}).check(entry)
+    assert not ok and 'did not accept the token' in why
+    ok, why = way_in({'github.com': 'right', '': 'right'}).check(entry)
+    assert not ok and f'add an access token for {host}' in why
+    audit = tmp_path / 'audit'
+    (audit / '01-overview').mkdir(parents=True)
+    (audit / '01-overview' / 'all-resources.json').write_text('[]')
+    way_in({host: 'right'}).scan(audit, {'application': {'repositories': [entry]}})
+    found = json.loads((audit / '11-repos' / 'repo-scan.json').read_text())['repositories'][0]
+    assert found['commit'] and found['files'] == 2 and not found.get('error')
+
+
+def test_a_wiki_is_reached_at_the_checked_address_and_cannot_answer_forever(monkeypatch, contoso_https):
+    start, cert = contoso_https
+
+    class Slow(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            if self.path.endswith('/slow'):
+                try:
+                    for _ in range(100):
+                        self.wfile.write(b' ')
+                        threading.Event().wait(.1)  # time.sleep does nothing in these tests
+                except OSError:
+                    return
+            self.wfile.write(b'{"displayName": "Alice"}')
+    address = start(Slow)
+    real = ssl.create_default_context
+    monkeypatch.setattr(hosted_scan.ssl, 'create_default_context', lambda: real(cafile=str(cert)))
+    client = hosted_scan.wiki(address, 'x', resolve=resolves_to('127.0.0.1'))
+    assert client.check() == 'Alice'
+    monkeypatch.setattr(hosted_scan, 'ANSWER_SECONDS', .5)
+    started = time.time()
+    with pytest.raises(confluence.ConfluenceError):
+        client.get('/slow')
+    assert time.time() - started < 5
+    answers = iter([('140.82.112.3',), ('10.0.0.4',)])  # the name leads elsewhere by the time of the connection
+    monkeypatch.setattr(hosted_scan, 'public', lambda ip: ip != '10.0.0.4')
+    client = hosted_scan.wiki(address, 'x', resolve=lambda *a, **k: resolves_to(*next(answers))(*a, **k))
+    with pytest.raises(confluence.ConfluenceError, match='private network'):
+        client.check()
+
+
+def test_many_small_files_count(tmp_path, monkeypatch):
+    for i in range(300):
+        (tmp_path / str(i)).touch()
+    monkeypatch.setattr(hosted_scan, 'MAX_REPOSITORY_MB', 1)
+    with pytest.raises(ValueError, match='too many files'):
+        Repositories(Tokens())._git(['sleep', '30'], {'PATH': '/bin:/usr/bin'}, 60, tmp_path)

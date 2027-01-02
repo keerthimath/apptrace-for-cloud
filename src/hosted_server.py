@@ -13,6 +13,7 @@ create_app() needs an `auth` object, which supplies the sign-in:
 """
 
 import base64
+import contextlib
 import hashlib
 import html
 import json
@@ -21,6 +22,7 @@ import re
 import sys
 import threading
 import time
+import traceback
 from collections import namedtuple
 from datetime import datetime, timezone
 
@@ -65,6 +67,7 @@ def clean_settings(data, subscription):
     part = lambda name: data.get(name) if isinstance(data.get(name), dict) else {}
     text = lambda v: re.sub(r'\s+', ' ', str(v or '')).strip()[:100]
     app = {k: v for k, v in part('application').items() if k in FORM_PARTS}
+    hosted_scan.use_web_addresses(app)
     try:
         settings_form.clean_application(app)
     except (TypeError, AttributeError):
@@ -114,7 +117,7 @@ def write_report(store, report):
     return stats
 
 
-def run_audit(store, person, job, tokens, config, app_settings, repo_token=None, wiki_token=None, hosts=(), opener=None):
+def run_audit(store, person, job, tokens, config, app_settings, repo_tokens=None, wiki_token=None, hosts=(), opener=None):
     """One audit with one person's access. Either a finished report comes out of it, or nothing stays behind."""
     subscription, application = config['subscription'], config['application']
     job_tokens = JobTokens(tokens, job)
@@ -129,7 +132,7 @@ def run_audit(store, person, job, tokens, config, app_settings, repo_token=None,
         collect_details.collect_all(client, report.path, resources, progress=job.progress)
         if application.get('repositories'):
             job.progress('Code repositories')
-            hosted_scan.Repositories(job_tokens, repo_token, hosts, job).scan(report.path, config)
+            hosted_scan.Repositories(job_tokens, repo_tokens, hosts, job).scan(report.path, config)
         if application.get('confluence'):
             job.progress('Confluence pages')
             hosted_scan.scan_wiki(report.path, config, wiki_token, hosts, job)
@@ -148,6 +151,13 @@ def create_app(store, queue, auth, people, shares, secrets, opener=None, sweep=T
     collect_details.QUIET = True
     app = Flask(__name__)
     app.config.update(MAX_CONTENT_LENGTH=256 * 1024)
+    testing = set()  # people whose connection test is running: one each, so nobody can take all of the server's threads
+
+    def log_exception(info):
+        """Where a request failed, not the message: it may name someone's resources."""
+        at = info[2] and traceback.extract_tb(info[2])[-1]
+        print(f'Request failed: {info[0].__name__} at {at.filename.rsplit("/", 1)[-1]}:{at.lineno}' if at else 'Request failed', file=sys.stderr)
+    app.log_exception = log_exception
     https, host = bool(url and url.startswith('https:')), url and url.split('://', 1)[1].lower()
     auth.register(app)
     store.sweep(starting=True)
@@ -158,6 +168,7 @@ def create_app(store, queue, auth, people, shares, secrets, opener=None, sweep=T
             while True:
                 time.sleep(SWEEP_MINUTES * 60)
                 store.sweep()
+                people.forget_unused(secrets)
                 queue.forget_old()
                 getattr(auth, 'prune', lambda: None)()
         threading.Thread(target=sweeper, daemon=True, name='sweep').start()
@@ -242,11 +253,35 @@ def create_app(store, queue, auth, people, shares, secrets, opener=None, sweep=T
         if old:
             secrets.delete(old)
 
-    def typed_token(name):
-        token = str(body().get(name) or '').strip()
+    def one_token(value):
+        token = str(value or '').strip()
         if len(token) > 4096 or re.search(r'\s', token):
             raise ValueError('Paste the token on its own, without spaces.')
         return token
+
+    def typed_token(name):
+        return one_token(body().get(name))
+
+    def typed_repo_tokens(name, repositories):
+        """{host: token} from the form, for the hosts of these repositories only."""
+        typed = body().get(name) if isinstance(body().get(name), dict) else {}
+        found = {key: one_token(typed.get(key)) for key in {hosted_scan.token_key(r['url']) for r in repositories}}
+        return {k: v for k, v in found.items() if v}
+
+    def repo_tokens_for(repositories, typed):
+        """The token for each of these repositories' hosts: the one just typed, else the saved one."""
+        found = {key: typed.get(key) or secret('repositories', key) for key in {hosted_scan.token_key(r['url']) for r in repositories}}
+        return {k: v for k, v in found.items() if v}
+
+    @contextlib.contextmanager
+    def one_test():
+        if g.person.key in testing:
+            raise ValueError('A connection test is already running. Wait until it finishes.')
+        testing.add(g.person.key)
+        try:
+            yield
+        finally:
+            testing.discard(g.person.key)
 
     @app.errorhandler(AzureError)
     def azure_error(e):
@@ -293,7 +328,7 @@ def create_app(store, queue, auth, people, shares, secrets, opener=None, sweep=T
             index, tagged = app_links.tag_index(report.report.path, keys)
             catalog = settings_form.tag_catalog(index, [r['id'] for r in tagged], source='audit', subscription=sub)
         return audit_page(current(), config, catalog, report and report.report.path, read_app_settings=read, token_place=secrets.place,
-                          has_repo_token=bool((mine['secrets'].get('repositories') or {}).get('')),
+                          repo_tokens=sorted(mine['secrets'].get('repositories') or {}),
                           has_wiki_token=bool((mine['secrets'].get('confluence') or {}).get(wiki_host(config))))
 
     @app.get('/share')
@@ -403,10 +438,13 @@ def create_app(store, queue, auth, people, shares, secrets, opener=None, sweep=T
     @app.post('/api/repos/test')
     def test_repositories():
         application = {'repositories': body().get('repos') or []}
+        hosted_scan.use_web_addresses(application)
         settings_form.clean_application(application)
         hosted_scan.check_settings(application)
-        way_in = hosted_scan.Repositories(auth.tokens(), typed_token('token') or secret('repositories'), hosts)
-        results = [(r, *way_in.check(r)) for r in application['repositories']]
+        repos = application['repositories']
+        with one_test():
+            way_in = hosted_scan.Repositories(auth.tokens(), repo_tokens_for(repos, typed_repo_tokens('tokens', repos)), hosts, seconds=90)
+            results = [(r, *way_in.check(r)) for r in repos]
         return jsonify({'status': 'success', 'results': [{'repo': r['url'], 'ok': ok, 'detail': detail} for r, ok, detail in results]})
 
     @app.post('/api/confluence/test')
@@ -420,7 +458,8 @@ def create_app(store, queue, auth, people, shares, secrets, opener=None, sweep=T
         if not token:
             raise ValueError('Paste a personal access token first.')
         try:
-            return jsonify({'status': 'success', 'user': hosted_scan.wiki(application['confluence']['url'], token, hosts, timeout=20).check()})
+            with one_test():
+                return jsonify({'status': 'success', 'user': hosted_scan.wiki(application['confluence']['url'], token, hosts, timeout=20).check()})
         except confluence.ConfluenceError as e:
             raise ValueError(str(e)) from None
 
@@ -436,22 +475,22 @@ def create_app(store, queue, auth, people, shares, secrets, opener=None, sweep=T
         """Save the settings and audit the subscription with the person's own access."""
         data = body()
         config = clean_settings(data, chosen_subscription((data.get('subscription') or {}).get('name') if isinstance(data.get('subscription'), dict) else None))
-        repo_token, wiki_token, where = typed_token('repoToken'), typed_token('confluenceToken'), wiki_host(config)
+        repos = config['application'].get('repositories') or []
+        typed, wiki_token, where = typed_repo_tokens('repoTokens', repos), typed_token('confluenceToken'), wiki_host(config)
         if wiki_token and not where:
             raise ValueError('Add the Confluence address before the token.')
         if queue.busy(g.person):
             return error('You already have an audit running. Save again when it finishes.', 409)
         app_settings = data.get('appSettings') is True
-        people.change(g.person, config=config, appSettings=app_settings)
-        if repo_token:
-            keep_secret('repositories', '', repo_token)
+        people.change(g.person, config=config, appSettings=app_settings, used=people.clock())
+        for key, value in typed.items():
+            keep_secret('repositories', key, value)
         if wiki_token:
             keep_secret('confluence', where, wiki_token)
-        application, person, tokens = config['application'], g.person, auth.tokens()
-        repo_token = (repo_token or secret('repositories')) if application.get('repositories') else None
+        person, tokens, repo_tokens = g.person, auth.tokens(), repo_tokens_for(repos, typed)
         wiki_token = (wiki_token or secret('confluence', where)) if where else None
         try:
-            queue.submit(person, lambda job: run_audit(store, person, job, tokens, config, app_settings, repo_token, wiki_token, hosts, opener))
+            queue.submit(person, lambda job: run_audit(store, person, job, tokens, config, app_settings, repo_tokens, wiki_token, hosts, opener))
         except Busy as e:
             return error(str(e), 409)
         response = jsonify({'status': 'success', 'auditStarted': True})

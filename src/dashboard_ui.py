@@ -562,11 +562,18 @@ dialog#viewerDialog .share-row .btn { padding: 4px 10px; font-size: 12.5px; }
 dialog#viewerDialog .share-new { display: flex; gap: 8px; flex-wrap: wrap; }
 dialog#viewerDialog select { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--ink); font: 14px var(--sans); }
 @media (max-width: 560px) { dialog#viewerDialog .share-row { grid-template-columns: minmax(0,1fr) auto; } }
-.rule.repo { grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1.4fr) auto; }
-.rule.repo input { padding: 6px 8px; font-size: 13.5px; }
-.rule .repo-status { grid-column: 1 / -1 !important; margin: 0 !important; }
+.repo-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px 14px; margin-bottom: 10px; border: 1px solid var(--line); border-radius: 8px; }
+.repo-card .top, .repo-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.repo-card .top { justify-content: space-between; }
+.repo-card .cells { display: grid; gap: 8px 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); }
+.repo-card input { width: 100%; padding: 7px 9px; font-size: 13.5px; }
+.repo-card .rm { padding: 6px 10px; }
+.field .repo-card .hint { grid-column: auto; margin: 4px 0 0; }
+#repoTestOut { margin: 8px 0; }
+#repoTestOut code { overflow-wrap: anywhere; }
+.repo-acts { margin-top: 8px; }
+.field .repo-acts select { width: auto; min-width: 210px; }
 .repo-status.bad { color: var(--bad); }
-@media (max-width: 760px) { .rule.repo { grid-template-columns: minmax(0,1fr); } }
 .subhead { margin: 8px 0 0; padding-top: 14px; border-top: 1px solid var(--line); font-size: 14px; font-weight: 600; }
 .subhead span { font-weight: 400; color: var(--faint); font-size: 12.5px; margin-left: 6px; }
 .field .hint { grid-column: 2; font-size: 12px; color: var(--faint); margin-top: -6px; }

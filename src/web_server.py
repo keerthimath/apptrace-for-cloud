@@ -348,7 +348,7 @@ def index():
         meta = 'No audit yet'
 
     form = '' if current_role() != 'owner' else settings_form.form(
-        config, catalog, audit, has_repo_token=bool(repo_scan.saved_token()),
+        config, catalog, audit, repo_tokens=[''] if repo_scan.saved_token() else [],
         has_wiki_token=confluence.has_token((app_cfg.get('confluence') or {}).get('url')), password_set=admin.password_is_set())
 
     body = f'''<main class="wrap">

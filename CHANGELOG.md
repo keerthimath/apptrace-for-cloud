@@ -2,12 +2,13 @@
 
 ## Unreleased
 
-- **Hosted AppTrace** (`infra/`, preview: no security review yet). Many people use one server, each audit runs with that
+- **Hosted AppTrace** (`infra/`, preview). Many people use one server, each audit runs with that
   person's own Azure access, and only they can see the result. Sign-in is with Microsoft Entra ID, for people given the
   `AppTrace.User` role. It has the same settings form and dashboards as the local app, kept separately for each person:
   - Reports are kept for 30 days in a storage account, also while the app is stopped. The first tab opens the newest one
     and lists the earlier ones, to open, run again with the same settings, or delete.
-  - Access tokens for Azure DevOps and Confluence are kept in a key vault. Repositories and wikis are read from `https://`
+  - Private repositories on Azure DevOps, GitHub, GitLab, Bitbucket and other Git servers, each host with its own access
+    token. Tokens are kept in a key vault and deleted after 180 days without an audit. Repositories and wikis are read from `https://`
     addresses only, and private networks only where the admin allows the host.
   - Reports of a subscription can be shared by invitation link. Viewers sign in with Microsoft and can only look.
   - App settings are only read when asked for, and each report says whose access it was made with.
@@ -16,8 +17,13 @@
     roll back and remove.
 - **Clearer names**: Full inventory (was All resources), Application inventory (was the application's name), Dependency map
   (was App map), Share reports (was Viewer access), and in the settings Application scope, Tag mapping and Documentation.
+- **Adding a repository** starts with picking where it is, then shows the fields that place needs. Pasting a whole address
+  still works.
 - **Security:** links inside a scanned repository are no longer followed, so a repository can't make a scan read files
   outside it.
+- **Security:** a link in a wiki's answer that leads to another server is no longer followed. The Confluence token could
+  have been sent there.
+- **Security:** pages, diagrams and files made to take very long or fill the memory no longer stop a scan.
 - **One Azure client** (`src/azure_client.py`) replaces the separate Azure CLI commands of an audit. `az login` is
   still how you sign in; AppTrace takes the access token from it and calls the management API itself. Audits start
   far fewer processes, and an audit no longer changes which subscription `az` is set to.

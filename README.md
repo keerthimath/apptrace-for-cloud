@@ -174,9 +174,9 @@ The same settings in `config/config.json` (see `config/config.example.json`):
 
 ## Code repositories and Confluence
 
-- **Repositories**: Azure DevOps, GitHub or any `https://`/`git@` URL (optional branch and folders), or a local
-  folder. Azure DevOps signs in with a personal access token (*Code (read)*) saved from Settings, else
-  `AZURE_DEVOPS_PAT`, else your `az login`. **Test connection** checks access without downloading anything.
+- **Repositories**: pick Azure DevOps, GitHub, GitLab, Bitbucket, another Git server or a local folder, and fill in its
+  details (branch and folders are optional). You can also paste a whole `https://` or `git@` address. Azure DevOps signs in with a personal access token (*Code (read)*) saved from Settings, else
+  `AZURE_DEVOPS_PAT`, else your `az login`; the others use the git sign-in of your computer. **Test connection** checks access without downloading anything.
 - **Confluence (Data Center / Server)**: spaces, specific pages (with their child pages), and an optional
   whole-wiki search for the app's keywords. Page text and draw.io / Gliffy diagrams are scanned; later runs only
   re-read pages that changed.

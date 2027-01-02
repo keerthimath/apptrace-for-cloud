@@ -1,6 +1,10 @@
 """Finding Azure references and secret-looking text, and resolving references to resources."""
 
-from azure_refs import ResourceIndex, find_refs, sanitize_settings, secret_kinds
+import time
+
+import confluence_scan
+import repo_scan
+from azure_refs import NameMatcher, ResourceIndex, find_refs, sanitize_settings, secret_kinds
 
 SUB = '00000000-0000-0000-0000-000000000000'
 
@@ -95,3 +99,22 @@ def test_generic_checks_read_both_layouts_and_every_tls_spelling():
     for tls, weak in (('Tls', True), ('Tls11', True), ('TLS1_0', True), ('1.0', True), ('1.1', True),
                       ('Tls12', False), ('TLS1_2', False), ('1.2', False), ('1.3', False)):
         assert bool(describe_generic({'minimumTlsVersion': tls})[1]) is weak, tls
+
+
+def test_odd_text_is_read_quickly_and_completely():
+    """None of these may take long: in hosted mode, one person's page or file would stop the server for everyone."""
+    start = time.time()
+    for text in ('a.' * 150_000, 'a-' * 150_000, '<' * 300_000, 'https://' * 40_000, 'adb-1.' * 50_000, '/subscriptions/' * 20_000, 'a' * 300_000,
+                 '@Microsoft.KeyVault(' * 15_000, 'AccountName=' * 25_000, '\n' * 300_000, 'resource ' * 30_000, '"type"' + ' ' * 300_000, '-' * 300_000):
+        find_refs(text)
+        confluence_scan.analyse(text, NameMatcher([]), [])
+        confluence_scan.page_text(text)
+        for pattern in repo_scan.IAC_TYPE_RES:
+            pattern.findall(text)
+    assert time.time() - start < 15
+    hosts = [f'storders{i}.blob.core.windows.net' for i in range(400)]
+    for gap in (' ', ',', '","', ' ' * 37):
+        assert {r['host'] for r in find_refs(gap.join(hosts)) if r['kind'] == 'host'} == set(hosts)
+    rid = f'/subscriptions/{SUB}/resourceGroups/rg/providers/Microsoft.Web/sites/orders-api'
+    for before in range(1500, 2000, 7):  # wherever the text is cut
+        assert [r['id'] for r in find_refs('x' * before + ' ' + rid + ' ' + 'y' * 900) if r['kind'] == 'resourceId'] == [rid.lower()]

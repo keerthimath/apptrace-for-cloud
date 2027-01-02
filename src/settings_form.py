@@ -139,33 +139,30 @@ LOCAL = {
     'intro': 'Saving updates <code>config/config.json</code>, rebuilds the dashboards right away, then runs a new audit of the '
              'subscription in the background. The dashboards update again when it finishes.',
     'subscriptions': 'The subscription to audit, from <code>az account list</code> on the server.',
-    'ado': "Without one, Azure DevOps repositories sign in with the server's <code>az login</code>.",
-    'repos': 'Use an Azure DevOps URL (<code>https://dev.azure.com/org/project/_git/repo</code>), another <code>https://</code> or '
-             "<code>git@</code> URL, or a folder path on the server; the branch is optional. Azure DevOps repositories sign in with the "
-             "server's <code>az login</code>, so your account needs read access to them.",
+    'repos': "Other repositories than Azure DevOps are read with the server's own git sign-in (for GitHub: <code>gh auth setup-git</code>).",
 }
 HOSTED = {
     'intro': 'These settings are yours: nobody else sees or changes them. Saving keeps them for next time and runs a new audit with '
              'your own Azure access.',
     'subscriptions': 'The subscriptions your account can read.',
-    'ado': 'Without one, Azure DevOps repositories are read as you, if your organization has approved that.',
-    'repos': 'Use an <code>https://</code> address, such as <code>https://dev.azure.com/org/project/_git/repo</code>. The branch is '
-             'optional. Outside Azure DevOps, only public repositories can be read.',
+    'repos': 'A token is only used for the host it was saved for. Repositories are always read over <code>https://</code>; a '
+             '<code>git@</code> address is turned into one.',
     'save': 'Only you can see the report.',
 }
 
 
-def form(config, catalog, audit, hosted=False, has_repo_token=False, has_wiki_token=False, password_set=True,
+def form(config, catalog, audit, hosted=False, repo_tokens=(), has_wiki_token=False, password_set=True,
          token_place='the credential store', read_app_settings=False):
-    """The form with its data. audit: the folder whose tags and last scans it shows, or None."""
+    """The form with its data. audit: the folder whose tags and last scans it shows, or None.
+    repo_tokens: the hosts a token is saved for; '' is Azure DevOps."""
     esc = lambda s: html.escape(str(s or ''), quote=True)
-    embed = lambda value: json.dumps(value).replace('</', '<\\/')
+    embed = lambda value: json.dumps(value).replace('<', '\\u003c')  # so nothing in it can end or change the script element
     app_cfg, sub = config.get('application', {}), config.get('subscription', {})
     sub_id = sub.get('id') if hosted else sub.get('name')
     keywords, keys = [k for k in app_cfg.get('keywords', []) if k], app_tags.tag_keys(config)
     text = HOSTED if hosted else {**LOCAL, 'save': 'You will be asked for the password when you save or reset.' if password_set else
                                   'No password is set yet. On the server, run <code>python3 src/admin.py set-password</code>.'}
-    forget = lambda kind, has: f'<button type="button" class="btn" data-forget="{kind}">Remove saved token</button>' if hosted and has else ''
+    forget = lambda kind, has: f'<button type="button" class="btn" data-forget="{kind}">Remove saved token{'s' if kind == 'repositories' else ''}</button>' if hosted and has else ''
     app_settings = f'''      <div class="field"><span class="label">App settings</span><div>
         <label class="cf-check"><input type="checkbox" id="app_settings"{' checked' if read_app_settings else ''}> Read the settings of web and function apps</label>
         <span class="hint">Finds more links. Azure returns secret values with them; AppTrace uses them for a moment and never saves them. Needs more than Reader, such as Website Contributor.</span></div></div>''' if hosted else ''
@@ -181,7 +178,7 @@ def form(config, catalog, audit, hosted=False, has_repo_token=False, has_wiki_to
                          'appPages': sum(1 for x in cf_scan.get('pages') or [] if x.get('aboutApp')),
                          'at': (cf_scan.get('scannedAt') or '')[:16].replace('T', ' ')} if cf_scan else None}
     repos = {'repos': [e for e in (repo_scan.clean_entry(x) for x in app_cfg.get('repositories') or []) if e],
-             'hasToken': has_repo_token, 'lastScan': last_repo_scan(audit),
+             'tokens': list(repo_tokens), 'lastScan': last_repo_scan(audit),
              'suggestions': repo_suggestions(audit)}
     return f'''<form id="configForm" class="settings-form" data-hosted="{int(hosted)}" data-tokens="{esc(token_place)}">
   <section class="panelbox settings" aria-labelledby="settingsTitle">
@@ -246,11 +243,11 @@ def form(config, catalog, audit, hosted=False, has_repo_token=False, has_wiki_to
       <div class="appbody">
         <div class="field"><span class="label">Repositories</span>
           <div><div class="chips" id="repoSuggest" style="margin-bottom:8px"></div><div id="repoRows"></div>
-          <div style="margin-top:8px"><button type="button" class="btn" id="addRepo">Add repository</button></div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><input type="password" id="ado_token" autocomplete="off" autocapitalize="off" spellcheck="false" style="flex:1;min-width:200px">
-          <button type="button" class="btn" id="repoTest">Test connection</button>{forget('repositories', has_repo_token)}</div>
-          <div class="hint" id="repoTestOut"></div>
-          <span class="hint">Azure DevOps access token (optional): a personal access token with <em>Code (read)</em>, saved in {esc(token_place)}. {text['ado']} Folders or files limit a repository's scan to those paths, comma-separated.</span>
+          <div class="repo-acts"><select id="addRepo" aria-label="Add a repository">
+            <option value="">Add a repository…</option><option value="azure">Azure DevOps</option><option value="github">GitHub</option>
+            <option value="gitlab">GitLab</option><option value="bitbucket">Bitbucket</option><option value="other">Other Git server</option>{'' if hosted else '<option value="folder">Folder on this computer</option>'}</select>
+          <button type="button" class="btn" id="repoTest">Test connection</button>{forget('repositories', repo_tokens)}</div>
+          <div class="hint" id="repoTestOut" role="status"></div>
           <span class="hint">The app's code is scanned during the audit for references to Azure resources (hostnames, Key Vault references, resource IDs and names, infrastructure-as-code). Matching resources join the app as <em>Referenced in code</em>, even when their tags don't say so. Only file paths and line numbers are saved, never the code.</span>
           <span class="hint">{text['repos']}</span></div></div>
       </div>
@@ -552,45 +549,122 @@ FORM_JS = r'''
   }
   loadBtn.addEventListener('click', () => loadTags(true));
   ['keys_app', 'keys_project', 'keys_parent'].forEach(id => $(id).addEventListener('change', () => { keysChanged = true; loadTags(); }));
-  // Code repositories: rows of URL (or folder path) + optional branch, with the last scan's result.
-  let REPOS = JSON.parse($('repo-data').textContent);  // {repos: [{url|path, branch}], lastScan: {label: {...}}}
+  // Code repositories: one card each, with the fields its kind of host needs. Only the address, branch and folders are saved.
+  let REPOS = JSON.parse($('repo-data').textContent);  // {repos: [{url|path, branch, paths}], tokens: [hosts], lastScan: {label: {...}}}
+  const TYPED = {};  // tokens typed on this page: {host: token}
+  const enc = s => encodeURIComponent(s).replace(/['()*!]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+  const dec = s => { try { return decodeURIComponent(s); } catch (e) { return s; } };
+  const BARE = 'autocomplete="off" autocapitalize="off" spellcheck="false"';
+  const KINDS = {  // f: [name, label, example]; to: the address; of: the fields, from an address
+    azure: { title: 'Azure DevOps', f: [['org', 'Organization', 'contoso'], ['project', 'Project', 'Shop'], ['repo', 'Repository', 'orders-service']],
+      to: p => `https://dev.azure.com/${enc(p.org)}/${enc(p.project)}/_git/${enc(p.repo)}`,
+      of: u => { let m = u.match(/^https:\/\/(?:[^\/@]+@)?dev\.azure\.com\/([^\/]+)\/(?:([^\/]+)\/)?_git\/([^\/?#]+)/i) ||
+                         u.match(/^https:\/\/([a-z0-9-]+)\.visualstudio\.com\/(?:DefaultCollection\/)?(?:([^\/]+)\/)?_git\/([^\/?#]+)/i) ||
+                         (HOSTED && u.match(/^(?:ssh:\/\/)?git@ssh\.dev\.azure\.com(?::22)?[:\/]v3\/([^\/]+)\/([^\/]+)\/([^\/]+)$/i));
+                 return m && { org: dec(m[1]), project: dec(m[2] || m[3]), repo: dec(m[3]) }; },
+      token: () => HOSTED ? 'Needs <em>Code (read)</em>. Without one, it is read as you, if your organization has approved that.' : 'Needs <em>Code (read)</em>. Without one, the server\'s <code>az login</code> is used.' },
+    github: host2('GitHub', 'github.com', 'Owner', 'contoso', 'For a private repository: a fine-grained token with <em>Contents: read</em>.'),
+    gitlab: { title: 'GitLab', f: [['repo', 'Project path', 'group/project']], to: p => 'https://gitlab.com/' + p.repo.split('/').filter(Boolean).map(enc).join('/'),
+      of: u => { const m = at('gitlab.com', u); return m && m.includes('/') && { repo: dec(m) }; },
+      token: () => 'For a private project: a token with <em>read_repository</em>.' },
+    bitbucket: host2('Bitbucket', 'bitbucket.org', 'Workspace', 'contoso', 'For a private repository: an access token with <em>Repositories: read</em>.'),
+    other: { title: 'Other Git server', f: [['url', 'Repository address', HOSTED ? 'https://git.contoso.example/team/orders.git' : 'https:// or git@ address']], to: p => p.url, of: u => ({ url: u }),
+      token: () => 'For a private repository: an access token that can read it.' },
+    folder: { title: 'Folder on this computer', f: [['path', 'Folder', '/Users/me/code/orders-service']] },
+  };
+  function at(host, u) {  // the path of an address on this host, also of a git@ one where those become https
+    const h = host.replace('.', '\\.'), m = u.match(new RegExp('^https://(?:[^/@]+@)?' + h + '/([^?#]+?)(?:\\.git)?/?$', 'i')) ||
+      (HOSTED && u.match(new RegExp('^(?:ssh://)?git@' + h + '[:/](.+?)(?:\\.git)?/?$', 'i')));
+    return m && m[1];
+  }
+  function host2(title, host, owner, example, hint) {
+    return { title, f: [['owner', owner, example], ['repo', 'Repository', 'orders-service']], to: p => `https://${host}/${enc(p.owner)}/${enc(p.repo)}`,
+      of: u => { const m = (at(host, u) || '').match(/^([^\/]+)\/([^\/]+)$/); return m && { owner: dec(m[1]), repo: dec(m[2]) }; }, token: () => hint };
+  }
+  function kindOf(r) {  // fills r.kind and r.p from the saved address
+    if (r.kind) return;
+    if (r.path) { r.kind = 'folder'; r.p = { path: r.path }; return; }
+    r.kind = ['azure', 'github', 'gitlab', 'bitbucket', 'other'].find(k => { const p = KINDS[k].of(r.url || ''); if (p) r.p = p; return p; });
+  }
+  const missing = r => KINDS[r.kind].f.filter(f => !r.p[f[0]]).map(f => f[1]);
+  function tokenKey(r) {  // the host a token belongs to; '' is Azure DevOps; null: none
+    if (r.kind === 'folder' || (!HOSTED && r.kind !== 'azure')) return null;
+    if (r.kind === 'azure') return '';
+    const m = (r.url || '').match(/^https:\/\/(?:[^\/@]+@)?([^\/?#]+)/i) || (r.url || '').match(/^(?:ssh:\/\/)?git@([^\/:]+)/i);
+    return m ? m[1].toLowerCase() : null;
+  }
+  const toSend = () => REPOS.repos.filter(r => r.url || r.path).map(r => ({ ...(r.url ? { url: r.url } : { path: r.path }), ...(r.branch ? { branch: r.branch } : {}), ...(r.paths ? { paths: r.paths } : {}) }));
+  const tokensToSend = () => HOSTED ? { repoTokens: TYPED, tokens: TYPED } : { repoToken: TYPED[''] || '', token: TYPED[''] || '' };
+  function repoStatus(r) {
+    const label = r.url || r.path || '', last = REPOS.lastScan[label], lacks = missing(r);
+    return lacks.length ? [`Still needed: ${lacks.join(', ')}.`, false] : !last ? ['Not scanned yet; it will be scanned in the next audit.', false]
+      : last.error ? [`Last scan failed: ${last.error}`, true]
+      : [`Last scan: ${last.files} files at ${last.commit || '?'}, ${last.references} references to ${last.resources} resources` +
+          (last.unresolved ? `, ${last.unresolved} not found in the subscription` : '') + '.', false];
+  }
+  function repoLine() {
+    const n = REPOS.repos.length, scanned = Object.values(REPOS.lastScan).filter(x => !x.error);
+    $('repoLine').textContent = !n ? 'No repositories' : `${n} repositor${n === 1 ? 'y' : 'ies'}` +
+      (scanned.length ? ` · last scan found ${scanned.reduce((a, x) => a + x.resources, 0)} resources` : '');
+  }
+  function tokenCells() {  // the first card of each host asks for its token
+    const asked = new Set();
+    REPOS.repos.forEach((r, i) => {
+      const cell = $('repoRows').querySelector(`[data-token-of="${i}"]`), key = tokenKey(r);
+      const want = key === null ? '' : asked.has(key) ? 'same ' + key : 'ask ' + key;
+      if (cell.dataset.shows === want) { asked.add(key); return; }
+      cell.dataset.shows = want;
+      const name = key || 'Azure DevOps';
+      cell.innerHTML = key === null ? '' : asked.has(key) ? `<p class="hint">Uses the access token for ${esc(name)} above.</p>`
+        : `<label class="rcell"><span>Access token for ${esc(name)} (optional)</span><input type="password" data-key="${esc(key)}" value="${esc(TYPED[key] || '')}" placeholder="${REPOS.tokens.includes(key) ? `Saved in ${esc(TOKENS)} (type to replace)` : 'Not needed for a public repository'}" ${BARE}></label>` +
+          `<p class="hint">${KINDS[r.kind].token()} Saved in ${esc(TOKENS)}.</p>`;
+      if (key === '' && !REPOS.tokens.includes('') && cell.querySelector('input')) cell.querySelector('input').placeholder = 'Azure DevOps personal access token';
+      asked.add(key);
+    });
+  }
   function repoRows() {
     const box = $('repoRows'); box.innerHTML = '';
     if (!REPOS.repos.length) box.innerHTML = '<p class="empty">No repositories yet.</p>';
     REPOS.repos.forEach((r, i) => {
-      const label = r.url || r.path || '';
-      const last = REPOS.lastScan[label];
-      const status = !label ? '' : !last ? 'Not scanned yet; it will be scanned in the next audit.'
-        : last.error ? `Last scan failed: ${last.error}`
-        : `Last scan: ${last.files} files at ${last.commit || '?'}, ${last.references} references to ${last.resources} resources` +
-          (last.unresolved ? `, ${last.unresolved} not found in the subscription` : '') + '.';
-      const row = document.createElement('div'); row.className = 'rule repo';
-      row.innerHTML = `<label class="rcell"><span>${HOSTED ? 'Web address' : 'URL or folder'}</span><input type="text" data-i="${i}" data-f="loc" value="${esc(label)}" placeholder="https://github.com/org/repo${HOSTED ? '' : ' or /path/on/mac'}" autocomplete="off" autocapitalize="off" spellcheck="false"></label>` +
-        `<label class="rcell"><span>Branch</span><input type="text" data-i="${i}" data-f="branch" value="${esc(r.branch || '')}" placeholder="Default branch" autocomplete="off" autocapitalize="off" spellcheck="false"${r.path ? ' disabled' : ''}></label>` +
-        `<label class="rcell"><span>Folders or files</span><input type="text" data-i="${i}" data-f="paths" value="${esc((r.paths || []).join(', '))}" placeholder="Whole repository" autocomplete="off" autocapitalize="off" spellcheck="false"></label>` +
-        `<button type="button" class="btn rm" data-i="${i}">Remove</button>` +
-        (status ? `<p class="hint repo-status${last && last.error ? ' bad' : ''}">${esc(status)}</p>` : '');
+      kindOf(r);
+      const k = KINDS[r.kind], row = document.createElement('div'); row.className = 'repo-card'; row.dataset.i = i;
+      const input = (name, label, value, example) => `<label class="rcell"><span>${label}</span><input type="text" data-f="${name}" value="${esc(value || '')}" placeholder="${esc(example)}" ${BARE}></label>`;
+      row.innerHTML = `<div class="top"><b>${k.title}</b><button type="button" class="btn rm" aria-label="Remove this ${k.title} repository">Remove</button></div>` +
+        `<div class="cells">${k.f.map(f => input(f[0], f[1], r.p[f[0]], 'e.g. ' + f[2])).join('')}</div>` +
+        `<div class="cells">${r.kind === 'folder' ? '' : input('branch', 'Branch (optional)', r.branch, 'Default branch')}${input('paths', 'Folders or files (optional)', (r.paths || []).join(', '), 'Whole repository, or e.g. infra, src/api')}</div>` +
+        `<div data-token-of="${i}"></div><p class="hint repo-status"></p>`;
       box.appendChild(row);
+      showStatus(r, row);
     });
-    const n = REPOS.repos.filter(r => r.url || r.path).length;
-    const scanned = Object.values(REPOS.lastScan).filter(x => !x.error);
-    $('repoLine').textContent = !n ? 'No repositories' : `${n} repositor${n === 1 ? 'y' : 'ies'}` +
-      (scanned.length ? ` · last scan found ${scanned.reduce((a, x) => a + x.resources, 0)} resources` : '');
-    repoSuggest();
+    tokenCells(); repoLine(); repoSuggest();
+  }
+  function showStatus(r, row) {
+    const [text, bad] = repoStatus(r), p = row.querySelector('.repo-status');
+    p.textContent = text; p.classList.toggle('bad', bad);
   }
   $('repoRows').addEventListener('change', e => {
-    const inp = e.target.closest('input'); if (!inp) return;
-    const r = REPOS.repos[+inp.dataset.i], v = inp.value.trim();
-    if (inp.dataset.f === 'branch') { if (v) r.branch = v; else delete r.branch; }
-    else if (inp.dataset.f === 'paths') { const ps = v.split(',').map(x => x.trim().replace(/^\/+|\/+$/g, '')).filter(Boolean); if (ps.length) r.paths = ps; else delete r.paths; }
-    else { delete r.url; delete r.path; if (/^(https:\/\/|git@)/.test(v)) r.url = v; else if (v) { r.path = v; delete r.branch; } }
-    repoRows();
+    const inp = e.target, row = inp.closest('.repo-card'); if (!row) return;
+    const r = REPOS.repos[+row.dataset.i], v = inp.value.trim(), f = inp.dataset.f;
+    if (inp.dataset.key !== undefined) { if (v) TYPED[inp.dataset.key] = v; else delete TYPED[inp.dataset.key]; return; }
+    if (f === 'branch') { if (v) r.branch = v; else delete r.branch; }
+    else if (f === 'paths') { const ps = v.split(',').map(x => x.trim().replace(/^\/+|\/+$/g, '')).filter(Boolean); if (ps.length) r.paths = ps; else delete r.paths; }
+    else if (r.kind !== 'folder' && /^(https:\/\/|git@|ssh:\/\/)/i.test(v)) {  // a whole address, pasted into any field
+      r.url = v; delete r.kind; repoRows(); return;
+    } else {
+      r.p[f] = v; delete r.url; delete r.path;
+      if (!missing(r).length) { if (r.kind === 'folder') r.path = v; else r.url = KINDS[r.kind].to(r.p); }
+    }
+    showStatus(r, row); tokenCells();
   });
   $('repoRows').addEventListener('click', e => {
     const b = e.target.closest('.rm'); if (!b) return;
-    REPOS.repos.splice(+b.dataset.i, 1); repoRows();
+    REPOS.repos.splice(+b.closest('.repo-card').dataset.i, 1); repoRows(); $('addRepo').focus();
   });
-  $('addRepo').addEventListener('click', () => { REPOS.repos.push({}); repoRows(); $('repoRows').querySelector('.repo:last-child input').focus(); });
+  $('addRepo').addEventListener('change', e => {
+    if (!e.target.value) return;
+    REPOS.repos.push({ kind: e.target.value, p: {} }); e.target.value = ''; repoRows();
+    $('repoRows').querySelector('.repo-card:last-child input').focus();
+  });
   function repoSuggest() {
     const box = $('repoSuggest'); box.innerHTML = '';
     const have = new Set(REPOS.repos.map(r => (r.url || '').toLowerCase()));
@@ -606,17 +680,28 @@ FORM_JS = r'''
     const b = e.target.closest('.tagpick'); if (!b) return;
     REPOS.repos.push({ url: b.dataset.url }); repoRows();
   });
+  function reposReady() {  // false, and shows where, when a card isn't filled in
+    const i = REPOS.repos.findIndex(r => missing(r).length);
+    if (i < 0) return true;
+    $('repoSection').open = true;
+    const r = REPOS.repos[i], f = KINDS[r.kind].f.find(x => !r.p[x[0]]);
+    $('repoRows').querySelector(`.repo-card[data-i="${i}"] [data-f="${f[0]}"]`).focus();
+    $('repoTestOut').textContent = `Fill in ${missing(r).join(', ')} of the ${KINDS[r.kind].title} repository, or remove it.`;
+    return false;
+  }
   repoRows();
-  $('ado_token').placeholder = REPOS.hasToken ? `Azure DevOps token saved in ${TOKENS} (type to replace)` : 'Azure DevOps personal access token';
   $('repoTest').addEventListener('click', async () => {
-    const out = $('repoTestOut'); out.textContent = 'Testing…';
+    const out = $('repoTestOut'); if (!reposReady()) return;
+    if (!REPOS.repos.length) { out.textContent = 'No repositories to test.'; return; }
+    out.textContent = 'Testing…'; $('repoTest').disabled = true;
     try {
       const r = await fetch('/api/repos/test', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-AppTrace': '1' },
-        body: JSON.stringify({ repos: REPOS.repos.filter(x => x.url || x.path), token: $('ado_token').value.trim() }) });
+        body: JSON.stringify({ repos: toSend(), ...tokensToSend() }) });
       const d = await r.json();
-      out.innerHTML = d.status !== 'success' ? esc(d.message) : (d.results.length ? d.results.map(x =>
-        `<div>${x.ok ? '✓' : '✗'} <code>${esc(x.repo)}</code> ${esc(x.detail)}</div>`).join('') : 'No repositories to test.');
+      out.innerHTML = d.status !== 'success' ? esc(d.message) : d.results.map(x =>
+        `<div>${x.ok ? '✓' : '✗'} <code>${esc(x.repo)}</code> ${esc(x.detail)}</div>`).join('');
     } catch (err) { out.textContent = 'Could not reach the server.'; }
+    finally { $('repoTest').disabled = false; }
   });
 
   // Confluence: address, spaces, token (sent once, kept in the credential store), connection test.
@@ -649,15 +734,16 @@ FORM_JS = r'''
 
   form.addEventListener('submit', async e => {
     e.preventDefault();
+    if (!reposReady()) { show('Fill in the repository, or remove it.', 'bad'); return; }
     const v = id => $(id).value.trim();
     const body = {
       organization: { displayName: v('org_name') },
       subscription: { name: subSel.value === OTHER ? v('sub_id') : subSel.value, displayName: v('sub_display') },
       confluenceToken: v('cf_token'),
-      repoToken: v('ado_token'),
+      ...tokensToSend(),
       appSettings: Boolean($('app_settings') && $('app_settings').checked),
       application: { displayName: v('app_name'), select: SEL, tagKeys: tagKeys(),
-                     repositories: REPOS.repos.filter(r => r.url || r.path),
+                     repositories: toSend(),
                      confluence: { url: v('cf_url'), spaces: v('cf_spaces'), pages: v('cf_pages'),
                                    children: $('cf_children').checked, search: $('cf_search').checked },
                      keywords: v('app_keywords').split(',').map(k => k.trim()).filter(Boolean) }

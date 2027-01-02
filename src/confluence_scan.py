@@ -51,7 +51,7 @@ MAX_SEARCH_PAGES = 300
 SCANNER_VERSION = 2  # bump when what a page scan extracts changes, so cached results are redone
 DIAGRAM_TYPES = ('application/vnd.jgraph.mxfile', 'application/gliffy+json', 'application/gliffy')
 
-TAG_RE = re.compile(r'<[^>]+>')
+TAG_RE = re.compile(r'<[^<>]+>')
 
 
 def page_text(storage):
@@ -89,7 +89,9 @@ def diagram_text(data, media_type):
         inner = (diagram.text or '').strip()
         if inner and not inner.startswith('<'):  # compressed: base64 -> raw deflate -> URL-encoded XML
             try:
-                inner = urllib.parse.unquote(zlib.decompress(base64.b64decode(inner), -15).decode('utf-8', errors='ignore'))
+                # At most this much comes out: a few KB can hold gigabytes.
+                inner = zlib.decompressobj(-15).decompress(base64.b64decode(inner), MAX_ATTACHMENT_BYTES)
+                inner = urllib.parse.unquote(inner.decode('utf-8', errors='ignore'))
             except (ValueError, zlib.error):
                 continue
         try:
@@ -138,7 +140,10 @@ def scan_page(client, page_id, matcher, keywords):
                 continue
             link = (att.get('_links') or {}).get('download')
             if link:
-                found = {**found, **merge(found, analyse(diagram_text(client.get(link, raw=True), media or 'drawio'), matcher, keywords))}
+                data = client.get(link, raw=True)
+                if len(data) > MAX_ATTACHMENT_BYTES:  # the size above is only what the wiki says it is
+                    continue
+                found = {**found, **merge(found, analyse(diagram_text(data, media or 'drawio'), matcher, keywords))}
                 diagrams += 1
     except confluence.ConfluenceError:
         pass  # attachments are a bonus; the page itself was read

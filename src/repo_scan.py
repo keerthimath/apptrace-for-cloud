@@ -54,15 +54,16 @@ SKIP_DIRS = {'.git', 'node_modules', '.venv', 'venv', '__pycache__', 'dist', 'bu
 SKIP_SUFFIXES = {'.png', '.jpg', '.jpeg', '.gif', '.ico', '.svg', '.pdf', '.zip', '.gz', '.tar', '.jar', '.dll',
                  '.exe', '.so', '.dylib', '.woff', '.woff2', '.ttf', '.eot', '.mp4', '.mp3', '.lock', '.min.js', '.map'}
 MAX_FILE_BYTES = 1_000_000
+MAX_HITS = 50_000  # per repository; far more than a real one has, and it keeps memory bounded
 
 IAC_TYPE_RES = [
-    re.compile(r"""^\s*resource\s+\w+\s+'(Microsoft\.[A-Za-z]+/[A-Za-z/]+)@""", re.M),       # Bicep
-    re.compile(r'"type"\s*:\s*"(Microsoft\.[A-Za-z]+/[A-Za-z/]+)"'),                         # ARM
-    re.compile(r'^\s*resource\s+"(azurerm_[a-z0-9_]+)"', re.M),                              # Terraform
+    re.compile(r"""^[ \t]*resource[ \t]+\w+[ \t]+'(Microsoft\.[A-Za-z]+/[A-Za-z/]+)@""", re.M),       # Bicep
+    re.compile(r'"type"\s{0,20}:\s{0,20}"(Microsoft\.[A-Za-z]+/[A-Za-z/]+)"'),                         # ARM
+    re.compile(r'^[ \t]*resource[ \t]+"(azurerm_[a-z0-9_]+)"', re.M),                              # Terraform
 ]
 
 
-URL_RE = re.compile(r'^(https://[^\s]+|git@[A-Za-z0-9.-]+:[^\s]+)$')
+URL_RE = re.compile(r'^(https://[^\s]+|git@[A-Za-z0-9.-]+:[^\s]+|ssh://([A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*(:\d+)?/[^\s]+)$')
 BRANCH_RE = re.compile(r'^[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}$')
 
 
@@ -252,12 +253,14 @@ def text_files(root, paths=None):
         yield rel.as_posix(), data.decode('utf-8', errors='ignore')
 
 
-def scan_repo(root, label, index, matcher, keywords, paths=None):
+def scan_repo(root, label, index, matcher, keywords, paths=None, step=lambda: None):
+    """step() is called before each file; it can raise to stop."""
     references, unresolved, secrets = [], [], []
     keyword_files = Counter()
     iac_types = Counter()
     files = 0
     for rel, text in text_files(root, paths):
+        step()
         files += 1
         kind = file_kind(rel)
         kinds = secret_kinds(text)
@@ -271,7 +274,7 @@ def scan_repo(root, label, index, matcher, keywords, paths=None):
             if k in lower:
                 keyword_files[k] += 1
         for lineno, line in enumerate(text.splitlines(), 1):
-            if len(line) > 2000:
+            if len(line) > 2000 or len(references) + len(unresolved) > MAX_HITS:
                 continue
             refs = find_refs(line)
             seen = {r.get('name') or r.get('vault') or (r.get('host') or '').split('.')[0] for r in refs}
@@ -287,7 +290,7 @@ def scan_repo(root, label, index, matcher, keywords, paths=None):
     return files, references, unresolved, keyword_files, iac_types, secrets
 
 
-def scan(audit, config, checkout=checkout, commit=head_commit, say=print):
+def scan(audit, config, checkout=checkout, commit=head_commit, say=print, step=lambda: None):
     """Scan the configured repositories for the audit's resources and save what was found in its folder.
     checkout(entry) -> (folder, None) or (None, why not)."""
     app = config.get('application', {})
@@ -316,7 +319,7 @@ def scan(audit, config, checkout=checkout, commit=head_commit, say=print):
         if not root:
             out['repositories'].append({'repo': label, 'error': error or 'Could not read repository'})
             continue
-        files, refs, unresolved, kw, iac, secrets = scan_repo(root, label, index, matcher, keywords, entry.get('paths'))
+        files, refs, unresolved, kw, iac, secrets = scan_repo(root, label, index, matcher, keywords, entry.get('paths'), step)
         out['repositories'].append({'repo': label, 'commit': commit(root), 'files': files, 'paths': entry.get('paths') or [],
                                     'keywordFiles': dict(kw), 'declaredTypes': dict(iac.most_common())})
         out['references'] += refs
