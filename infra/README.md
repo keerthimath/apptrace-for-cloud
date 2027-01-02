@@ -19,7 +19,10 @@ One AppTrace for a team, in your own Azure subscription. Everyone signs in with 
 - **Repositories and wikis are read from public `https://` addresses**, and from private ones you list in `privateHosts`.
   Private repositories on GitHub, GitLab, Bitbucket and other Git servers need an access token, which is only sent to its
   own host. `git@` addresses are read over `https://`; there are no SSH keys on the server.
-- **What is inside Databricks workspaces isn't read**, unlike in the local app.
+- **Looking inside Databricks workspaces is each person's choice** (**Connect Databricks** under New audit). One approval covers
+  every workspace they can open. As with Azure, there is no read-only version of it; AppTrace only sends read requests.
+  Entra lets only an admin approve it, because AppTrace requires people to be assigned. For a team, an admin connects
+  first and ticks **Consent on behalf of your organization**; everyone else then just presses the button.
 - **Taking away someone's role** ends their access when their session ends, after 10 hours at most.
   `infra/scripts/restart.sh` ends all sessions at once.
 

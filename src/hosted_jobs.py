@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from azure_client import ARM, AzureError
+from collect_details import DATABRICKS_RESOURCE
 from repo_scan import AZURE_DEVOPS_RESOURCE
 
 
@@ -57,15 +58,18 @@ class Job:
 
 
 class JobTokens:
-    """A person's tokens, for one job: Azure's management API and Azure DevOps only, and only while the job runs."""
+    """A person's tokens, for one job: Azure's management API and Azure DevOps, Databricks if they connected it, and only
+    while the job runs."""
 
-    def __init__(self, tokens, job):
-        self._tokens, self._job = tokens, job
+    def __init__(self, tokens, job, databricks=False):
+        self._tokens, self._job, self._databricks = tokens, job, databricks
 
     def token(self, resource=ARM):
         self._job.check()
-        if resource not in (ARM, AZURE_DEVOPS_RESOURCE):
-            raise AzureError('Hosted audits only read Azure and Azure DevOps')
+        if resource == DATABRICKS_RESOURCE and not self._databricks:
+            raise AzureError('Not looked inside. Use Connect Databricks under New audit.')
+        if resource not in (ARM, AZURE_DEVOPS_RESOURCE, DATABRICKS_RESOURCE):
+            raise AzureError('Hosted audits only read Azure, Azure DevOps and Databricks')
         try:
             return self._tokens.token(resource)
         except SignedOut as e:  # stop the whole audit: carrying on would make a report with parts missing

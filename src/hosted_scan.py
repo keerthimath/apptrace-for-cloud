@@ -294,7 +294,7 @@ class Timed:
     def __enter__(self):
         return self
 
-    def read(self, most):
+    def read(self, most=confluence.MAX_ANSWER_BYTES):
         data = self._answer.read(most)
         if time.monotonic() > self._until:  # what there is may be cut off
             raise TimeoutError('the answer took too long')
@@ -305,18 +305,13 @@ class Timed:
         self._answer.close()
 
 
-def wiki(address, token, hosts=(), job=None, timeout=60, resolve=socket.getaddrinfo):
-    """A Confluence client for this address. Raises ConfluenceError if the server won't connect there."""
-    try:
-        check_address(address, hosts, resolve)
-    except ValueError as e:
-        raise confluence.ConfluenceError(str(e)) from None
-    connections = CheckedConnections(hosts, resolve)
-    opener = urllib.request.build_opener(NoRedirects, connections)
-
+def checked_open(hosts=(), job=None, resolve=socket.getaddrinfo):
+    """Like urllib's urlopen, but only to addresses the server may connect to, without redirects, and not forever."""
     def open(request, timeout):
         if job:
             job.check()
+        connections = CheckedConnections(hosts, resolve)
+        opener = urllib.request.build_opener(NoRedirects, connections)
         timer, until = threading.Timer(ANSWER_SECONDS, connections.cut), time.monotonic() + ANSWER_SECONDS
         timer.daemon = True
         timer.start()
@@ -325,7 +320,16 @@ def wiki(address, token, hosts=(), job=None, timeout=60, resolve=socket.getaddri
         except BaseException:
             timer.cancel()
             raise
-    return confluence.Confluence(address, token, timeout, open, job.sleep if job else time.sleep)
+    return open
+
+
+def wiki(address, token, hosts=(), job=None, timeout=60, resolve=socket.getaddrinfo):
+    """A Confluence client for this address. Raises ConfluenceError if the server won't connect there."""
+    try:
+        check_address(address, hosts, resolve)
+    except ValueError as e:
+        raise confluence.ConfluenceError(str(e)) from None
+    return confluence.Confluence(address, token, timeout, checked_open(hosts, job, resolve), job.sleep if job else time.sleep)
 
 
 def scan_wiki(audit, config, token, hosts, job):

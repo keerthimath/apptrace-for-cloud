@@ -10,6 +10,8 @@
   - Private repositories on Azure DevOps, GitHub, GitLab, Bitbucket and other Git servers, each host with its own access
     token. Tokens are kept in a key vault and deleted after 180 days without an audit. Repositories and wikis are read from `https://`
     addresses only, and private networks only where the admin allows the host.
+  - **Connect Databricks**: with one approval, audits also list the jobs, clusters, serving endpoints and other contents of
+    every Databricks workspace the person can open.
   - Reports of a subscription can be shared by invitation link. Viewers sign in with Microsoft and can only look.
   - App settings are only read when asked for, and each report says whose access it was made with.
   - `infra/` installs it in Azure, all new or into a resource group, registry, environment, storage account, key vault and app

@@ -719,3 +719,54 @@ def test_names_in_shares_are_escaped(both):
     both.auth.people[evil.id + evil.tenant] = (evil, Tokens(evil))
     share(both, viewer=evil)
     assert '<script>alert(1)' not in both.get(ALICE, '/share').get_data(as_text=True)
+
+
+# ---------------------------------------------------------------- Databricks
+
+def test_databricks_workspaces_are_only_looked_into_after_connecting(site, monkeypatch):
+    asked = []
+
+    class Answer:
+        def __init__(self, data):
+            self.read = lambda *a: json.dumps(data).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+    def opened(hosts=(), job=None, **kw):
+        def go(request, timeout):
+            asked.append((request.full_url, request.headers['Authorization']))
+            return Answer({'jobs': [{'job_id': 7, 'settings': {'name': 'orders-nightly'}}]} if '/jobs/list' in request.full_url else {})
+        return go
+    monkeypatch.setattr('hosted_scan.checked_open', opened)
+    monkeypatch.setattr(Tokens, 'token', lambda self, resource=ARM: self.value if resource == ARM else f'databricks-{self.value}')
+    real = hosted_server.collect_details.collect_databricks
+
+    def with_workspaces(client, audit, resources, graph):
+        real(client, audit, resources, graph)
+        path = audit / '09-databricks' / 'databricks-workspaces.json'
+        found = json.loads(path.read_text())
+        found[0]['properties']['workspaceUrl'] = 'adb-1234567890123456.7.azuredatabricks.net'
+        odd = {**found[0], 'name': 'odd', 'id': found[0]['id'] + 'x', 'properties': {'workspaceUrl': 'adb-1.7.azuredatabricks.net.evil.example'}}
+        path.write_text(json.dumps(found + [odd]))
+    monkeypatch.setattr(hosted_server.collect_details, 'collect_databricks', with_workspaces)
+    everything = lambda: site.get(ALICE, '/api/data/all').get_data(as_text=True)
+    site.audit(ALICE)
+    assert not asked and 'orders-nightly' not in everything() and 'Connect Databricks' in everything()
+    site.auth.on_connected(ALICE)  # what the approval at Microsoft ends with
+    site.clock.now += 60
+    assert site.audit(ALICE)['state'] == 'finished'
+    assert 'orders-nightly' in everything()
+    assert {u.split('/')[2] for u, _ in asked} == {'adb-1234567890123456.7.azuredatabricks.net'}
+    assert {a for _, a in asked} == {f'Bearer databricks-{Tokens(ALICE).value}'}
+    assert 'databricks-token' not in everything_kept(site)
+    asked.clear()
+    site.audit(BOB)
+    assert not asked
+    site.clock.now += 60
+    site.post(ALICE, '/api/databricks/disconnect')
+    site.audit(ALICE)
+    assert not asked

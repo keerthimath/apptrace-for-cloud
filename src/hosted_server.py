@@ -117,10 +117,10 @@ def write_report(store, report):
     return stats
 
 
-def run_audit(store, person, job, tokens, config, app_settings, repo_tokens=None, wiki_token=None, hosts=(), opener=None):
+def run_audit(store, person, job, tokens, config, app_settings, repo_tokens=None, wiki_token=None, hosts=(), opener=None, databricks=False):
     """One audit with one person's access. Either a finished report comes out of it, or nothing stays behind."""
     subscription, application = config['subscription'], config['application']
-    job_tokens = JobTokens(tokens, job)
+    job_tokens = JobTokens(tokens, job, databricks)
     client = AzureClient(job_tokens, subscription['id'], opener, sleep=job.sleep, app_settings=app_settings)
     job.progress('Resources and roles')
     report = store.create(person, subscription['id'], subscription['name'], settings=config,
@@ -129,7 +129,7 @@ def run_audit(store, person, job, tokens, config, app_settings, repo_tokens=None
         log = collect_inventory.Log(report.path, echo=False)
         log(f"Subscription: {subscription['id']}")  # audits are compared by this line, and names can repeat
         resources = collect_inventory.collect(client, report.path, log)
-        collect_details.collect_all(client, report.path, resources, progress=job.progress)
+        collect_details.collect_all(client, report.path, resources, progress=job.progress, open=hosted_scan.checked_open(job=job))
         if application.get('repositories'):
             job.progress('Code repositories')
             hosted_scan.Repositories(job_tokens, repo_tokens, hosts, job).scan(report.path, config)
@@ -151,6 +151,7 @@ def create_app(store, queue, auth, people, shares, secrets, opener=None, sweep=T
     collect_details.QUIET = True
     app = Flask(__name__)
     app.config.update(MAX_CONTENT_LENGTH=256 * 1024)
+    auth.on_connected = lambda person: people.change(person, databricks=True)
     testing = set()  # people whose connection test is running: one each, so nobody can take all of the server's threads
 
     def log_exception(info):
@@ -234,8 +235,8 @@ def create_app(store, queue, auth, people, shares, secrets, opener=None, sweep=T
         return view.report
 
     def saved():
-        """What this person last saved: {'config', 'appSettings', 'secrets'}."""
-        return {'config': {}, 'appSettings': False, 'secrets': {}, **people.get(g.person)}
+        """What this person last saved: {'config', 'appSettings', 'databricks' (connected), 'secrets'}."""
+        return {'config': {}, 'appSettings': False, 'databricks': False, 'secrets': {}, **people.get(g.person)}
 
     wiki_host = lambda config: (((config.get('application') or {}).get('confluence') or {}).get('url') or '')[8:].split('/')[0].lower()
 
@@ -328,7 +329,7 @@ def create_app(store, queue, auth, people, shares, secrets, opener=None, sweep=T
             index, tagged = app_links.tag_index(report.report.path, keys)
             catalog = settings_form.tag_catalog(index, [r['id'] for r in tagged], source='audit', subscription=sub)
         return audit_page(current(), config, catalog, report and report.report.path, read_app_settings=read, token_place=secrets.place,
-                          repo_tokens=sorted(mine['secrets'].get('repositories') or {}),
+                          repo_tokens=sorted(mine['secrets'].get('repositories') or {}), databricks=mine['databricks'],
                           has_wiki_token=bool((mine['secrets'].get('confluence') or {}).get(wiki_host(config))))
 
     @app.get('/share')
@@ -447,6 +448,15 @@ def create_app(store, queue, auth, people, shares, secrets, opener=None, sweep=T
             results = [(r, *way_in.check(r)) for r in repos]
         return jsonify({'status': 'success', 'results': [{'repo': r['url'], 'ok': ok, 'detail': detail} for r, ok, detail in results]})
 
+    @app.get('/api/databricks')
+    def databricks():
+        return jsonify({'connected': saved()['databricks']})
+
+    @app.post('/api/databricks/disconnect')
+    def disconnect_databricks():
+        people.change(g.person, databricks=False)
+        return jsonify({'status': 'success'})
+
     @app.post('/api/confluence/test')
     def test_confluence():
         application = {'confluence': {'url': body().get('url')}}
@@ -487,10 +497,11 @@ def create_app(store, queue, auth, people, shares, secrets, opener=None, sweep=T
             keep_secret('repositories', key, value)
         if wiki_token:
             keep_secret('confluence', where, wiki_token)
+        databricks = saved()['databricks']
         person, tokens, repo_tokens = g.person, auth.tokens(), repo_tokens_for(repos, typed)
         wiki_token = (wiki_token or secret('confluence', where)) if where else None
         try:
-            queue.submit(person, lambda job: run_audit(store, person, job, tokens, config, app_settings, repo_tokens, wiki_token, hosts, opener))
+            queue.submit(person, lambda job: run_audit(store, person, job, tokens, config, app_settings, repo_tokens, wiki_token, hosts, opener, databricks))
         except Busy as e:
             return error(str(e), 409)
         response = jsonify({'status': 'success', 'auditStarted': True})

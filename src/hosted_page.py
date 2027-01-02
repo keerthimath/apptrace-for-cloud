@@ -205,7 +205,7 @@ def readme_page(current, days, secrets_place, sleeps=False):
                   + part('What can be missing', "With Reader on a resource group you see that group. Links that lead out of it show as a name only, and roles granted on the whole subscription may not be listed.",
                          "Reader can't read app settings. To include them you need a role such as Website Contributor, and to tick that setting.",
                          "A private repository needs an access token for its host. Azure DevOps can also be read as you, if your organization has approved that.",
-                         'What is inside Azure Databricks workspaces, such as jobs and clusters, is not read.'), 'readme', current)
+                         'To see what is inside Databricks workspaces, such as jobs and clusters, use Connect Databricks under New audit. Workspaces you can\'t open, or that only allow private access, stay closed.'), 'readme', current)
 
 
 def view_application(config):

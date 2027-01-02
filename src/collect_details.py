@@ -35,6 +35,7 @@ Writes into the audit directory:
 Add --posture-only to refresh just Resource Graph, Defender and Policy for an existing audit.
 """
 
+import http.client
 import json
 import re
 import urllib.error
@@ -381,21 +382,25 @@ DATABRICKS_SECTIONS = [
 ]
 
 
-def _databricks_get(base, path, token, paging):
+# The only hosts a Databricks token is sent to.
+WORKSPACE_HOST = re.compile(r'[a-z0-9-]+(\.[0-9]+)?\.(azuredatabricks\.net|databricks\.azure\.(us|cn))')
+
+
+def _databricks_get(base, path, token, paging, open=urllib.request.urlopen):
     """GET a Databricks list API, following page tokens. Returns (items_by_field, error)."""
     items, url, pages = {}, base + path, 0
     while url and pages < 50:
         req = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + token})
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
-                data = json.load(r)
+            with open(req, timeout=60) as r:
+                data = json.loads(r.read())
         except urllib.error.HTTPError as e:
             try:
                 detail = json.load(e).get('message') or e.reason
-            except ValueError:
+            except (ValueError, AttributeError):
                 detail = e.reason
             return items, f'{e.code}: {str(detail)[:160]}'
-        except (urllib.error.URLError, OSError, ValueError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
             return items, f'unreachable: {str(getattr(e, "reason", e))[:160]}'
         for k, v in data.items():
             if isinstance(v, list):
@@ -406,7 +411,7 @@ def _databricks_get(base, path, token, paging):
     return items, None
 
 
-def collect_databricks_components(client, audit):
+def collect_databricks_components(client, audit, open=urllib.request.urlopen):
     workspaces = [w for w in json.loads((audit / '09-databricks' / 'databricks-workspaces.json').read_text())
                   if (w.get('properties') or {}).get('workspaceUrl')] \
         if (audit / '09-databricks' / 'databricks-workspaces.json').exists() else []
@@ -414,21 +419,26 @@ def collect_databricks_components(client, audit):
     if not workspaces:
         save(audit / '09-databricks' / 'workspace-components.json', [])
         return
-    token = attempt(client.tokens.token, DATABRICKS_RESOURCE, what='could not get a Databricks token')
+    token, why = None, None
+    try:
+        token = client.tokens.token(DATABRICKS_RESOURCE)
+    except AzureError as e:
+        why = str(e)
+        say(f'   ! could not get a Databricks token: {why}', file=sys.stderr)
 
     def one(w):
         base = 'https://' + w['properties']['workspaceUrl']
         entry = {'workspaceId': w['id'], 'workspaceName': w['name'], 'url': base, 'sections': {}}
-        if not token:
-            entry['error'] = 'No Databricks token (the Azure sign-in could not get one)'
+        if not token or not WORKSPACE_HOST.fullmatch(w['properties']['workspaceUrl'].lower()):
+            entry['error'] = why or 'Not read: its address is not one of Azure Databricks.'
             return entry
         for key, path, field, paging, shape in DATABRICKS_SECTIONS:
-            raw, err = _databricks_get(base, path, token, paging)
+            raw, err = _databricks_get(base, path, token, paging, open)
             section = {'items': [shape(x) for x in raw.get(field, []) if isinstance(x, dict)]}
             if err:
                 section['error'] = err
             entry['sections'][key] = section
-        raw, err = _databricks_get(base, '/api/2.0/clusters/list-node-types', token, None)
+        raw, err = _databricks_get(base, '/api/2.0/clusters/list-node-types', token, None, open)
         entry['nodeTypes'] = {n['node_type_id']: {'cores': n.get('num_cores'), 'memoryMb': n.get('memory_mb'),
                                                   'gpus': n.get('num_gpus') or 0}
                               for n in raw.get('node_types', []) if n.get('node_type_id')}
@@ -812,8 +822,8 @@ def main():
     collect_all(client, audit, resources, posture_only='--posture-only' in sys.argv)
 
 
-def collect_all(client, audit, resources, posture_only=False, progress=lambda step: None):
-    """progress(step) is called before each part, and may raise to stop."""
+def collect_all(client, audit, resources, posture_only=False, progress=lambda step: None, open=urllib.request.urlopen):
+    """progress(step) is called before each part, and may raise to stop. open: how Databricks workspaces are reached."""
     progress('Resource details')
     collect_subscriptions(client, audit)
     graph = collect_resource_graph(client, audit)
@@ -831,7 +841,7 @@ def collect_all(client, audit, resources, posture_only=False, progress=lambda st
     collect_child_resources(client, audit, resources)
     progress('Databricks')
     collect_databricks(client, audit, resources, graph)
-    collect_databricks_components(client, audit)
+    collect_databricks_components(client, audit, open)
     collect_databricks_billing(client, audit)
     progress('Databases, monitoring and deployments')
     collect_sql_databases(client, audit, resources)

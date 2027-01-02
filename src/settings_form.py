@@ -151,7 +151,7 @@ HOSTED = {
 }
 
 
-def form(config, catalog, audit, hosted=False, repo_tokens=(), has_wiki_token=False, password_set=True,
+def form(config, catalog, audit, hosted=False, repo_tokens=(), databricks=False, has_wiki_token=False, password_set=True,
          token_place='the credential store', read_app_settings=False):
     """The form with its data. audit: the folder whose tags and last scans it shows, or None.
     repo_tokens: the hosts a token is saved for; '' is Azure DevOps."""
@@ -166,6 +166,17 @@ def form(config, catalog, audit, hosted=False, repo_tokens=(), has_wiki_token=Fa
     app_settings = f'''      <div class="field"><span class="label">App settings</span><div>
         <label class="cf-check"><input type="checkbox" id="app_settings"{' checked' if read_app_settings else ''}> Read the settings of web and function apps</label>
         <span class="hint">Finds more links. Azure returns secret values with them; AppTrace uses them for a moment and never saves them. Needs more than Reader, such as Website Contributor.</span></div></div>''' if hosted else ''
+    dbx = f'''      <details class="appsection" id="dbxSection">
+      <summary><h3 class="subhead">Databricks <span>optional</span></h3><span class="app-line" id="dbxLine"></span><span class="pk-toggle"></span></summary>
+      <div class="appbody">
+        <div class="field"><span class="label">Workspaces</span>
+          <div><div class="repo-acts" style="margin:0 0 10px"><a class="btn" id="dbxConnect" href="/connect/databricks" target="_blank" data-connected="{int(databricks)}">Connect Databricks</a>
+          <button type="button" class="btn" id="dbxOff">Disconnect</button></div>
+          <span class="hint" id="dbxHint" style="display:block;margin-bottom:8px"></span>
+          <span class="hint">Lists the jobs, clusters, serving endpoints, warehouses, pipelines and apps in every workspace you can open: names and settings, never secrets, code or data.</span></div></div>
+      </div>
+      </details>
+''' if hosted else ''
     cf = app_cfg.get('confluence') or {}
     try:
         cf_scan = json.loads((audit / '12-docs' / 'confluence-scan.json').read_text()) if audit else {}
@@ -253,6 +264,7 @@ def form(config, catalog, audit, hosted=False, repo_tokens=(), has_wiki_token=Fa
       </div>
       </details>
 
+{dbx}
       <details class="appsection" id="docsSection">
       <summary><h3 class="subhead">Documentation (Confluence) <span>optional</span></h3><span class="app-line" id="docsLine"></span><span class="pk-toggle"></span></summary>
       <div class="appbody">
@@ -703,6 +715,25 @@ FORM_JS = r'''
     } catch (err) { out.textContent = 'Could not reach the server.'; }
     finally { $('repoTest').disabled = false; }
   });
+
+  // Databricks (hosted only): Microsoft asks for the approval in another tab, so nothing typed here is lost.
+  if (HOSTED) {
+    const showDbx = on => {
+      $('dbxConnect').hidden = on; $('dbxOff').hidden = !on;
+      $('dbxLine').textContent = on ? 'Connected' : 'Not connected';
+      $('dbxHint').textContent = on ? 'Connected. The next audit looks inside your workspaces. Disconnecting stops that; you can also take back the approval at myapps.microsoft.com.'
+        : 'Microsoft asks you once to let AppTrace use Databricks as you. That covers all your workspaces. AppTrace only reads.';
+    };
+    let on = $('dbxConnect').dataset.connected === '1'; showDbx(on);
+    document.addEventListener('visibilitychange', async () => {
+      if (document.hidden || on) return;
+      try { const r = await fetch('/api/databricks'); if (r.ok) showDbx(on = (await r.json()).connected); } catch (e) { /* next time */ }
+    });
+    $('dbxOff').addEventListener('click', async () => {
+      const r = await post('/api/databricks/disconnect');
+      if (r.ok) showDbx(on = false); else show('Could not disconnect.', 'bad');
+    });
+  }
 
   // Confluence: address, spaces, token (sent once, kept in the credential store), connection test.
   const DOCS = JSON.parse($('docs-data').textContent);

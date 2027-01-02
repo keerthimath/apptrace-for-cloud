@@ -23,6 +23,7 @@ CLIENT = '33333333-3333-3333-3333-333333333333'
 MI = '44444444-4444-4444-4444-444444444444'
 URL = 'https://apptrace.contoso.example'
 POST = {'X-AppTrace': '1'}
+DATABRICKS = ['2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/user_impersonation']
 
 
 def claims(person, **other):
@@ -33,17 +34,18 @@ class Entra:
     """Stands in for MSAL. Each client is one sign-in, as in the real one."""
 
     def __init__(self):
-        self.next, self.clients, self.silent = claims(ALICE), [], True
+        self.next, self.clients, self.silent, self.databricks = claims(ALICE), [], True, False
 
     def client(self, settings):
         entra = self
 
         class Client:
             def __init__(self):
-                self.account, self.removed, self.asked, self.token = None, False, 0, None
+                self.account, self.removed, self.asked, self.token, self.scopes = None, False, 0, None, None
 
             def initiate_auth_code_flow(self, scopes, redirect_uri, **kw):
-                assert scopes == ['https://management.azure.com/user_impersonation']
+                assert scopes in (['https://management.azure.com/user_impersonation'], DATABRICKS) and redirect_uri == URL + '/signin/callback'
+                self.scopes = scopes
                 self.state = f'state-{len(entra.clients)}'
                 return {'auth_uri': f'https://login.microsoftonline.com/x?state={self.state}&redirect_uri={redirect_uri}', 'state': self.state}
 
@@ -64,6 +66,8 @@ class Entra:
 
             def acquire_token_silent(self, scopes, account):
                 self.asked += 1
+                if scopes == DATABRICKS and not entra.databricks:
+                    return None
                 return {'access_token': self.token, 'expires_in': 3600} if entra.silent and self.account else None
         self.clients.append(Client())
         return self.clients[-1]
@@ -384,3 +388,56 @@ def test_an_invitation_survives_signing_in(site, entra):
     entra.next = claims(ALICE)
     r = c.get('/signin/callback', query_string={'code': 'x', 'state': start(c, '/signin?next=' + link)})
     assert r.headers['Location'] == link
+
+
+def answer(c, state, **other):
+    r = c.get('/signin/callback', query_string={'code': 'x', 'state': state, **other})
+    return r.status_code, r.get_data(as_text=True)
+
+
+def test_connecting_databricks_keeps_the_sign_in_and_is_remembered(site, entra):
+    c = sign_in(site, entra)
+    assert c.get('/api/databricks').get_json() == {'connected': False}
+    state = start(c, '/connect/databricks')
+    assert entra.clients[-1].scopes == DATABRICKS
+    entra.databricks = True  # approved
+    status, page = answer(c, state)
+    assert status == 200 and 'Databricks connected' in page
+    assert c.get('/api/databricks').get_json() == {'connected': True} and len(site.auth._sessions) == 1
+    assert entra.clients[-1].removed and not entra.clients[0].removed  # only the sign-in's own tokens are kept
+    assert answer(c, state)[0] == 400  # works once
+    bob = sign_in(site, entra, BOB)
+    assert bob.get('/api/databricks').get_json() == {'connected': False}
+    assert c.post('/api/databricks/disconnect', json={}, headers=POST).status_code == 200
+    assert c.get('/api/databricks').get_json() == {'connected': False}
+
+
+def test_databricks_is_not_connected_by_anything_else(site, entra):
+    c = sign_in(site, entra)
+    assert browser(site).get('/connect/databricks').status_code == 302 and len(site.auth._flows) == 0  # not signed in
+    assert c.get('/connect/databricks', headers={'Sec-Fetch-Site': 'cross-site'}).headers['Location'] == '/audit'
+    state = start(c, '/connect/databricks')
+    status, page = answer(c, state, error='x', error_description='AADSTS65004: <b>alice@contoso.example</b>')
+    assert status == 403 and 'did not approve' in page and 'alice@' not in page
+    state = start(c, '/connect/databricks')
+    status, page = answer(c, state, error='x', error_description='AADSTS90094: x')
+    assert status == 403 and 'admin' in page
+    entra.databricks, entra.next = True, claims(BOB)  # another account was picked at Microsoft
+    status, page = answer(c, start(c, '/connect/databricks'))
+    assert status == 403 and 'another account' in page and c.get('/api/me').get_json()['name'] == ALICE.name
+    entra.next = claims(ALICE)
+    state = start(c, '/connect/databricks')
+    assert answer(c, 'state-wrong')[0] == 400
+    state = start(c, '/connect/databricks')
+    sign_in(site, entra, BOB, c)  # someone else signs in, in the same browser, in the meantime
+    entra.next = claims(ALICE)
+    assert answer(c, state)[0] == 400
+    c = sign_in(site, entra)
+    state = start(c, '/connect/databricks')
+    c.get('/logout')
+    assert 'sign-in ended' in answer(c, state)[1]
+    entra.databricks = False
+    c = sign_in(site, entra)
+    assert answer(c, start(c, '/connect/databricks'))[0] == 502  # approved, but no token comes of it
+    for who in (c, sign_in(site, entra, BOB)):
+        assert who.get('/api/databricks').get_json() == {'connected': False}

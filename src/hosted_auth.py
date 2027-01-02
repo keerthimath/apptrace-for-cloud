@@ -25,6 +25,7 @@ import warnings
 from flask import redirect, request
 
 from azure_client import ARM, AzureError
+from collect_details import DATABRICKS_RESOURCE
 from hosted_jobs import SignedOut
 from hosted_page import message_page
 from hosted_store import GUID, Person
@@ -32,6 +33,7 @@ from repo_scan import AZURE_DEVOPS_RESOURCE
 
 SCOPES = [ARM + '/user_impersonation']
 DEVOPS_SCOPES = [AZURE_DEVOPS_RESOURCE + '/user_impersonation']  # only asked for when a repository needs it
+DATABRICKS_SCOPES = [DATABRICKS_RESOURCE + '/user_impersonation']  # only after the person used Connect Databricks
 REQUIRED_ROLE = 'AppTrace.User'
 SESSION_HOURS, IDLE_HOURS = 10, 2
 FLOW_MINUTES, MAX_FLOWS = 10, 500  # sign-ins that were started and not finished yet
@@ -84,9 +86,9 @@ class UserTokens:
         self._tokens, self._lock = {}, threading.Lock()  # {resource: (token, until)}
 
     def token(self, resource=ARM):
-        scopes = {ARM: SCOPES, AZURE_DEVOPS_RESOURCE: DEVOPS_SCOPES}.get(resource)
+        scopes = {ARM: SCOPES, AZURE_DEVOPS_RESOURCE: DEVOPS_SCOPES, DATABRICKS_RESOURCE: DATABRICKS_SCOPES}.get(resource)
         if not scopes:
-            raise AzureError('Hosted audits only read Azure and Azure DevOps')
+            raise AzureError('Hosted audits only read Azure, Azure DevOps and Databricks')
         with self._lock:
             if not self._client:
                 raise SignedOut('You signed out.')
@@ -96,6 +98,8 @@ class UserTokens:
                 return token
             result = self._client.acquire_token_silent(scopes, account=self._account) or {}
             if 'access_token' not in result:
+                if resource == DATABRICKS_RESOURCE:
+                    raise AzureError('Databricks is not connected any more. Use Connect Databricks under New audit.')
                 if resource != ARM:  # never approved for this app, or the person has no Azure DevOps: the sign-in itself is fine
                     raise AzureError("AppTrace isn't approved to read Azure DevOps as you. Add an access token instead.")
                 raise SignedOut('Your sign-in ended. Sign in again.')
@@ -137,6 +141,7 @@ class EntraAuth:
         prefix = '' if settings.local else '__Host-'  # browsers then accept it only over HTTPS, for this host and path /
         self.cookie, self.flow_cookie = prefix + 'apptrace', prefix + 'apptrace-signin'
         warnings.filterwarnings('ignore', message="response_mode='form_post'")  # a cross-site POST wouldn't bring the cookie
+        self.on_connected = lambda person: None  # called when someone connected Databricks
         logging.getLogger('werkzeug').setLevel(logging.WARNING)  # its access log would hold sign-in codes
 
     # ---- what the server asks
@@ -156,6 +161,7 @@ class EntraAuth:
     def register(self, app):
         app.add_url_rule('/signin', 'signin', self.start)
         app.add_url_rule(CALLBACK, 'signin_callback', self.callback)
+        app.add_url_rule('/connect/databricks', 'connect_databricks', self.connect)
         app.add_url_rule('/logout', 'logout', self.sign_out)
         app.add_url_rule('/signed-out', 'signed_out', self.signed_out)
         app.add_url_rule('/login', 'login', lambda: redirect('/signin?next=' + safe_next(request.args.get('next'))))
@@ -190,13 +196,25 @@ class EntraAuth:
         client = self._client(self.settings)
         flow = client.initiate_auth_code_flow(SCOPES, redirect_uri=self.settings.url + CALLBACK,
                                               **({'prompt': 'select_account'} if request.args.get('switch') else {}))
+        return self._go(client, flow, safe_next(request.args.get('next')))
+
+    def connect(self):
+        """Ask Microsoft to let AppTrace use Databricks as the person signed in. Once approved, Entra remembers it."""
+        if request.headers.get('Sec-Fetch-Site') == 'cross-site':
+            return redirect('/audit')
+        client = self._client(self.settings)
+        flow = client.initiate_auth_code_flow(DATABRICKS_SCOPES, redirect_uri=self.settings.url + CALLBACK, login_hint=self.person().email)
+        return self._go(client, flow, None, self._session())
+
+    def _go(self, client, flow, target, connecting=None):
+        """Send the browser to Microsoft. connecting: the session that connects Databricks, None for a sign-in."""
         if 'auth_uri' not in flow:
             return self._refuse('Microsoft sign-in could not be reached. Try again in a few minutes.', 502)
         value = secrets.token_urlsafe(32)
         with self._lock:
             while len(self._flows) >= MAX_FLOWS:
                 del self._flows[next(iter(self._flows))]
-            self._flows[self._key(value)] = (time.time(), client, flow, safe_next(request.args.get('next')))
+            self._flows[self._key(value)] = (time.time(), client, flow, target, connecting)
         return self._set_cookie(redirect(flow['auth_uri']), self.flow_cookie, value, FLOW_MINUTES * 60)
 
     def callback(self):
@@ -205,7 +223,9 @@ class EntraAuth:
             found = self._flows.pop(self._key(request.cookies.get(self.flow_cookie)), None)
         if not found:
             return self._refuse('This sign-in took too long or was already used. Sign in again.', 400)
-        _, client, flow, target = found
+        _, client, flow, target, connecting = found
+        if connecting:
+            return self._set_cookie(self._connected(client, flow, connecting), self.flow_cookie, '', 0)
         try:
             result = client.acquire_token_by_auth_code_flow(flow, request.args.to_dict())
         except ValueError:  # the answer doesn't belong to this request
@@ -242,6 +262,40 @@ class EntraAuth:
         self._log('signed in', person)
         response = self._set_cookie(redirect(target), self.cookie, value, SESSION_HOURS * 3600)
         return self._set_cookie(response, self.flow_cookie, '', 0)
+
+    def _connected(self, client, flow, session):
+        """Microsoft's answer to connect(). It must be for the same person, in the same session. The token that comes with
+        it is dropped: the session's own sign-in can get one from now on."""
+        def page(text, status=400, title='Databricks not connected'):
+            return self._response(message_page(title, html.escape(text), [('Back to New audit', '/audit')]), status)
+        if self._session() is not session:
+            return page('Your sign-in ended in the meantime. Sign in and connect again.')
+        try:
+            result = client.acquire_token_by_auth_code_flow(flow, request.args.to_dict())
+        except ValueError:
+            return page('The answer did not match the one you started. Connect again.')
+        except AzureError as e:
+            return page(str(e), 502)
+        claims = result.get('id_token_claims') or {}
+        self._drop(client)
+        if 'access_token' not in result:
+            code = re.search(r'AADSTS\d+', str(result.get('error_description') or ''))
+            code = code.group() if code else 'no code'
+            self._log(f'Databricks refused by Entra ({code})', session.person)
+            needs_admin = 'Your organization wants an admin to approve this. Ask the person who runs AppTrace.'
+            return page({'AADSTS65004': 'You did not approve it. Nothing was changed.', 'AADSTS90094': needs_admin, 'AADSTS90095': needs_admin,
+                         'AADSTS65001': needs_admin, 'AADSTS650052': 'Your organization does not use Azure Databricks.',
+                         'AADSTS500011': 'Your organization does not use Azure Databricks.'}
+                        .get(code, f'Microsoft did not complete it ({code}).'), 403)
+        if (claims.get('tid'), claims.get('oid')) != session.person.key:
+            return page('You picked another account. Connect again with the one you are signed in with.', 403)
+        try:
+            session.tokens.token(DATABRICKS_RESOURCE)
+        except AzureError:
+            return page('Microsoft approved it, but gave no access yet. Sign out of AppTrace, sign in and connect again.', 502)
+        self.on_connected(session.person)
+        self._log('connected Databricks', session.person)
+        return page('The next audit looks inside every workspace you can open. You can close this tab.', 200, 'Databricks connected')
 
     def sign_out(self):
         if request.headers.get('Sec-Fetch-Site') == 'cross-site':  # a link on another website shouldn't sign people out

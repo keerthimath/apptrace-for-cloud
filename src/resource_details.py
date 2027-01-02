@@ -711,10 +711,10 @@ def describe_component(kind, c, node_types=None):
 def workspace_error(err):
     """A Databricks workspace error in plain words."""
     if 'Unauthorized access to Org' in err or ' 403' in f' {err.split(":", 1)[0]}':
-        return ("No access: the az login account isn't a user of the workspace (403). Ask a workspace admin to add it, "
-                "or get Contributor on the workspace resource, then rerun the audit.")
+        return ("No access: your account isn't a user of the workspace (403). Ask a workspace admin to add it, "
+                "or get Contributor on the workspace resource, then run the audit again.")
     if ' 401' in f' {err.split(":", 1)[0]}':
-        return 'Sign-in rejected (401): the Databricks token was refused. Run az login again, then rerun the audit.'
+        return 'Sign-in rejected (401): Databricks refused the access token. Sign in again (local app: az login), then run the audit again.'
     return err
 
 
